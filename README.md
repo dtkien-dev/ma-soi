@@ -69,5 +69,9 @@ Máy yếu hoặc nóng thì chọn Nhẹ và 30 khung hình. Cài đặt đư�
 
 Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `round.rs` là luật
 ván chơi, `combat.rs` là đòn đánh và tuyệt chiêu, `bots.rs` là bot, `village.rs` là bản đồ và cửa,
-`settings.rs` là cài đặt.
+`settings.rs` là cài đặt, `avatar.rs` là nhân vật và hoạt ảnh.
+
+Mô hình nhân vật nằm trong `assets/`, do Quaternius làm, giấy phép CC0 (xem `assets/LICENSES.txt`).
+Thư mục này phải nằm cạnh file chạy.
+
 Chạy `cargo test` để kiểm tra toàn bộ luật, kể cả nối mạng giả lập và ván toàn bot.

@@ -195,7 +195,7 @@ fn walk(
         controller.initiate_action_feeding();
         // Đang vồ, đang choáng hoặc đang hấp hối thì không điều khiển được.
         if *attack != Attack::Ready || dying {
-            controller.basis = TnuaBuiltinWalk::default();
+            controller.basis.desired_motion = Vec3::ZERO;
             continue;
         }
         let mut speed = intent.speed;
@@ -279,6 +279,8 @@ fn attack(
                     continue;
                 };
                 let direction = forward(yaw);
+                // Quay mặt về phía ra đòn, nếu không người đang đứng yên sẽ đấm ra sau lưng.
+                controller.basis.desired_forward = Some(direction);
                 if targets.get(me).is_ok_and(|(_, form)| *form == Form::Wolf) {
                     controller.action_trigger(Controls::Pounce(TnuaBuiltinDash {
                         displacement: *direction,

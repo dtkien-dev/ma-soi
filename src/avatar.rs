@@ -1,9 +1,14 @@
-//! Nhân vật: thân vật lý trên server, hình khối và chuyển động trên mọi máy.
+//! Nhân vật: thân vật lý trên server, mô hình và hoạt ảnh trên mọi máy.
 
-use std::f32::consts::PI;
+use std::{collections::HashMap, f32::consts::PI, time::Duration};
 
 use avian3d::prelude::*;
-use bevy::prelude::*;
+use bevy::{
+    asset::AssetLoadFailedEvent,
+    gltf::{Gltf, GltfMaterialName},
+    prelude::*,
+    world_serialization::WorldInstanceReady,
+};
 use bevy_tnua::{
     builtins::{
         TnuaBuiltinDash, TnuaBuiltinDashConfig, TnuaBuiltinJump, TnuaBuiltinJumpConfig,
@@ -15,8 +20,9 @@ use bevy_tnua_avian3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    net::{Mode, Server, authority},
+    net::{Mode, News, Server, authority},
     round::SLOTS,
+    sound::{Noise, Sound},
 };
 
 /// Tốc độ (m/s) khi `desired_motion` dài bằng 1.
@@ -26,7 +32,7 @@ const POUNCE_SPEED: f32 = 16.0;
 
 /// Số ghế của nhân vật, quyết định màu áo và tên gọi.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-#[require(Pose, Form, Aura, Gait, Transform, Visibility)]
+#[require(Pose, Form, Aura, Gait, Doll, Transform, Visibility)]
 pub struct Avatar(pub u8);
 
 /// Vị trí server gửi cho các máy khác.
@@ -55,7 +61,7 @@ pub enum Aura {
 }
 
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-#[require(Pose, Transform, Visibility)]
+#[require(Pose, Doll, Transform, Visibility)]
 pub struct Corpse(pub u8);
 
 /// Vết máu sói để lại sau khi cắn.
@@ -64,21 +70,86 @@ pub struct Corpse(pub u8);
 pub struct Blood;
 
 #[derive(Component)]
-struct HumanLook;
-#[derive(Component)]
-struct WolfLook;
-#[derive(Component)]
 struct AuraLight;
-/// Tay chân; số là độ lệch pha khi bước.
-#[derive(Component)]
-struct Limb(f32);
 
-/// Nhịp bước, tính từ quãng đường vừa đi nên client không cần nhận thêm gì.
+/// Mô hình đang mặc. Con của nhân vật chỉ có đúng một mô hình theo `Form`, nên ở dạng người máy
+/// khách không có gì để phân biệt sói với dân.
+#[derive(Component, Default)]
+struct Doll {
+    form: Option<Form>,
+    root: Option<Entity>,
+    player: Option<Entity>,
+    clip: &'static str,
+    /// Xác đã nằm sẵn từ trước khi máy này thấy, không diễn lại cảnh ngã.
+    settled: bool,
+}
+
+/// Chuyển động suy ra từ hình đang hiển thị nên client không cần nhận thêm gì.
 #[derive(Component, Default)]
 struct Gait {
     last: Vec3,
-    stride: f32,
-    swing: f32,
+    speed: f32,
+    /// Còn được coi là đang bay trong bao lâu.
+    air: f32,
+    act: Option<Act>,
+}
+
+/// Động tác diễn một lần rồi thôi.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Act {
+    clip: &'static str,
+    rate: f32,
+    left: f32,
+}
+
+impl Act {
+    const JAB: Self = Self::new("Punch_Jab", 1.5, 0.5);
+    const CROSS: Self = Self::new("Punch_Cross", 1.8, 0.5);
+    const FLINCH: Self = Self::new("Hit_Chest", 1.0, 0.33);
+    const POUNCE: Self = Self::new("Attack", 1.6, 0.75);
+    const WOLF_FLINCH: Self = Self::new("Idle_HitReact_Left", 1.0, 0.5);
+
+    const fn new(clip: &'static str, rate: f32, left: f32) -> Self {
+        Self { clip, rate, left }
+    }
+}
+
+const FILES: [&str; 3] = ["villager.glb", "villager_f.glb", "wolf.glb"];
+const DEATH: &str = "Death01";
+const HEAD: &str = "Head";
+const FADE: Duration = Duration::from_millis(150);
+
+/// Vị trí trong `FILES`. Hình người chỉ phụ thuộc ghế, nếu phụ thuộc vai thì sẽ lộ sói.
+fn model(slot: u8, form: Form) -> usize {
+    match form {
+        Form::Human => slot as usize % 2,
+        Form::Wolf => 2,
+    }
+}
+
+/// Ghế của nhân vật hoặc cái xác, và đã chết chưa.
+fn seat(owner: (Option<&Avatar>, Option<&Corpse>)) -> (u8, bool) {
+    match owner {
+        (Some(avatar), _) => (avatar.0, false),
+        (None, corpse) => (corpse.map_or(0, |corpse| corpse.0), true),
+    }
+}
+
+#[derive(Default)]
+struct Model {
+    file: Handle<Gltf>,
+    graph: Handle<AnimationGraph>,
+    clips: HashMap<Box<str>, AnimationNodeIndex>,
+}
+
+/// Mô hình và vật liệu dùng chung cho mọi nhân vật.
+#[derive(Resource)]
+struct Wardrobe {
+    models: [Model; FILES.len()],
+    shirts: [Option<Handle<StandardMaterial>>; SLOTS as usize],
+    fur: Handle<StandardMaterial>,
+    glow: Handle<StandardMaterial>,
+    eye: Handle<Mesh>,
 }
 
 #[derive(PhysicsLayer, Clone, Copy, Default)]
@@ -129,12 +200,57 @@ pub fn plugin(app: &mut App) {
             glide.run_if(not(authority)),
             dress,
             dress_marks,
-            (change_look, shine, step),
+            change_look.run_if(resource_exists::<Wardrobe>),
+            (shine, animate),
         )
             .chain()
             .after(Server::Judge)
             .run_if(|mode: Res<Mode>| *mode != Mode::Menu),
-    );
+    )
+    // Test chạy không có bộ nạp glTF.
+    .add_systems(Startup, load.run_if(resource_exists::<Assets<Gltf>>))
+    .add_systems(Update, report_missing.run_if(resource_exists::<Wardrobe>))
+    .add_observer(rig);
+}
+
+fn load(
+    server: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
+) {
+    commands.insert_resource(Wardrobe {
+        models: FILES.map(|file| Model {
+            file: server.load(file),
+            ..default()
+        }),
+        shirts: default(),
+        fur: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.2, 0.18, 0.2),
+            perceptual_roughness: 0.9,
+            ..default()
+        }),
+        glow: materials.add(StandardMaterial {
+            emissive: LinearRgba::rgb(8.0, 0.6, 0.1),
+            ..default()
+        }),
+        // Xương trong file sói phóng to 50 lần nên con ngươi này rộng 8 cm khi hiện ra.
+        eye: meshes.add(Sphere::new(0.0008)),
+    });
+}
+
+/// Báo cả trên màn hình, vì bản đóng gói không có cửa sổ dòng lệnh để đọc lỗi.
+fn report_missing(
+    mut failures: MessageReader<AssetLoadFailedEvent<Gltf>>,
+    mut news: MessageWriter<News>,
+) {
+    for failure in failures.read() {
+        error!("Không nạp được mô hình {}: {}", failure.path, failure.error);
+        news.write(News(format!(
+            "Thiếu hoặc hỏng file assets/{}, một số nhân vật sẽ vô hình.",
+            failure.path
+        )));
+    }
 }
 
 /// Thân vật lý, chỉ server có.
@@ -205,126 +321,17 @@ fn glide(time: Res<Time>, mut avatars: Query<(&Pose, &mut Transform), With<Avata
     }
 }
 
-/// Hộp có trục xoay ở đầu trên, dùng cho tay chân.
-fn hanging(size: Vec3) -> Mesh {
-    Mesh::from(Cuboid::from_size(size)).translated_by(Vec3::NEG_Y * size.y / 2.0)
-}
-
-fn dress(
-    mut commands: Commands,
-    avatars: Query<(Entity, &Avatar), Added<Avatar>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    for (entity, avatar) in &avatars {
-        let shirt = materials.add(color(avatar.0));
-        let skin = materials.add(Color::srgb(0.9, 0.7, 0.55));
-        let trousers = materials.add(Color::srgb(0.22, 0.17, 0.14));
-        let hair = materials.add(Color::srgb(0.17, 0.1, 0.06));
-        let fur = materials.add(Color::srgb(0.2, 0.18, 0.2));
-        let eyes = materials.add(StandardMaterial {
-            emissive: LinearRgba::rgb(8.0, 0.6, 0.1),
-            ..default()
-        });
-        commands.entity(entity).with_children(|avatar| {
-            avatar
-                .spawn((HumanLook, Transform::default(), Visibility::default()))
-                .with_children(|human| {
-                    for (size, offset, material) in [
-                        (Vec3::new(0.55, 0.7, 0.32), Vec3::ZERO, &shirt),
-                        (Vec3::new(0.4, 0.4, 0.4), Vec3::new(0.0, 0.57, 0.0), &skin),
-                        (
-                            Vec3::new(0.44, 0.14, 0.44),
-                            Vec3::new(0.0, 0.78, 0.0),
-                            &hair,
-                        ),
-                        (Vec3::new(0.44, 0.3, 0.1), Vec3::new(0.0, 0.66, 0.2), &hair),
-                        (Vec3::splat(0.07), Vec3::new(-0.1, 0.6, -0.2), &hair),
-                        (Vec3::splat(0.07), Vec3::new(0.1, 0.6, -0.2), &hair),
-                    ] {
-                        human.spawn((
-                            Mesh3d(meshes.add(Cuboid::from_size(size))),
-                            MeshMaterial3d(material.clone()),
-                            Transform::from_translation(offset),
-                        ));
-                    }
-                    for (size, hinge, phase, material) in [
-                        (
-                            Vec3::new(0.22, 0.65, 0.25),
-                            Vec3::new(-0.15, -0.35, 0.0),
-                            0.0,
-                            &trousers,
-                        ),
-                        (
-                            Vec3::new(0.22, 0.65, 0.25),
-                            Vec3::new(0.15, -0.35, 0.0),
-                            PI,
-                            &trousers,
-                        ),
-                        (
-                            Vec3::new(0.16, 0.65, 0.2),
-                            Vec3::new(-0.36, 0.33, 0.0),
-                            PI,
-                            &shirt,
-                        ),
-                        (
-                            Vec3::new(0.16, 0.65, 0.2),
-                            Vec3::new(0.36, 0.33, 0.0),
-                            0.0,
-                            &shirt,
-                        ),
-                    ] {
-                        human.spawn((
-                            Limb(phase),
-                            Mesh3d(meshes.add(hanging(size))),
-                            MeshMaterial3d(material.clone()),
-                            Transform::from_translation(hinge),
-                        ));
-                    }
-                });
-            avatar
-                .spawn((WolfLook, Transform::default(), Visibility::Hidden))
-                .with_children(|wolf| {
-                    for (size, offset, material) in [
-                        (Vec3::new(0.6, 0.6, 1.3), Vec3::new(0.0, -0.2, 0.1), &fur),
-                        (Vec3::splat(0.45), Vec3::new(0.0, 0.2, -0.65), &fur),
-                        (Vec3::new(0.22, 0.2, 0.35), Vec3::new(0.0, 0.1, -1.0), &fur),
-                        (Vec3::new(0.1, 0.2, 0.1), Vec3::new(-0.15, 0.5, -0.6), &fur),
-                        (Vec3::new(0.1, 0.2, 0.1), Vec3::new(0.15, 0.5, -0.6), &fur),
-                        (Vec3::new(0.12, 0.12, 0.6), Vec3::new(0.0, 0.0, 1.0), &fur),
-                        (Vec3::splat(0.08), Vec3::new(-0.12, 0.28, -0.88), &eyes),
-                        (Vec3::splat(0.08), Vec3::new(0.12, 0.28, -0.88), &eyes),
-                    ] {
-                        wolf.spawn((
-                            Mesh3d(meshes.add(Cuboid::from_size(size))),
-                            MeshMaterial3d(material.clone()),
-                            Transform::from_translation(offset),
-                        ));
-                    }
-                    for (x, z, phase) in [
-                        (-0.2, -0.4, 0.0),
-                        (0.2, -0.4, PI),
-                        (-0.2, 0.6, PI),
-                        (0.2, 0.6, 0.0),
-                    ] {
-                        wolf.spawn((
-                            Limb(phase),
-                            Mesh3d(meshes.add(hanging(Vec3::new(0.15, 0.55, 0.15)))),
-                            MeshMaterial3d(fur.clone()),
-                            Transform::from_xyz(x, -0.45, z),
-                        ));
-                    }
-                });
-            avatar.spawn((
-                AuraLight,
-                PointLight {
-                    range: 12.0,
-                    ..default()
-                },
-                Transform::from_xyz(0.0, 1.4, 0.0),
-                Visibility::Hidden,
-            ));
-        });
+fn dress(mut commands: Commands, avatars: Query<Entity, Added<Avatar>>) {
+    for entity in &avatars {
+        commands.entity(entity).with_child((
+            AuraLight,
+            PointLight {
+                range: 12.0,
+                ..default()
+            },
+            Transform::from_xyz(0.0, 1.4, 0.0),
+            Visibility::Hidden,
+        ));
     }
 }
 
@@ -332,46 +339,159 @@ type NewMark = Or<(Added<Corpse>, Added<Blood>)>;
 
 fn dress_marks(
     mut commands: Commands,
-    marks: Query<(Entity, &Pose, Option<&Corpse>), NewMark>,
+    mut marks: Query<(Entity, &Pose, Option<&mut Doll>), NewMark>,
+    mut fallen: RemovedComponents<Avatar>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    for (entity, pose, corpse) in &marks {
-        let (mesh, paint) = match corpse {
-            Some(corpse) => (Cuboid::new(0.6, 0.3, 1.7).into(), color(corpse.0)),
-            None => (
-                Mesh::from(Cylinder::new(0.35, 0.02)),
-                Color::srgb(0.4, 0.02, 0.02),
-            ),
-        };
-        commands.entity(entity).insert((
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(materials.add(paint)),
+    // Người vừa chết biến mất cùng lúc xác hiện ra; người mới vào phòng thì chỉ thấy xác.
+    let just_died = fallen.read().count() > 0;
+    for (entity, pose, doll) in &mut marks {
+        commands.entity(entity).insert(
             Transform::from_translation(pose.at).with_rotation(Quat::from_rotation_y(pose.yaw)),
+        );
+        let blood = MeshMaterial3d(materials.add(Color::srgb(0.4, 0.02, 0.02)));
+        let Some(mut doll) = doll else {
+            let drop = Mesh3d(meshes.add(Cylinder::new(0.35, 0.02)));
+            commands.entity(entity).insert((drop, blood));
+            continue;
+        };
+        doll.settled = !just_died;
+        // Người ngã ngửa nên thân nằm phía sau chỗ đứng.
+        commands.entity(entity).with_child((
+            Mesh3d(meshes.add(Cylinder::new(1.0, 0.02))),
+            blood,
+            Transform::from_xyz(0.0, -0.13, 0.9),
         ));
-        if corpse.is_some() {
-            commands.entity(entity).with_child((
-                Mesh3d(meshes.add(Cylinder::new(1.0, 0.02))),
-                MeshMaterial3d(materials.add(Color::srgb(0.4, 0.02, 0.02))),
-                Transform::from_xyz(0.0, -0.13, 0.0),
-            ));
-        }
     }
 }
 
+/// Mặc đúng một mô hình theo ghế và `Form`; file chưa nạp xong thì thử lại ở khung hình sau.
 fn change_look(
-    avatars: Query<(&Form, &Children)>,
-    mut looks: Query<(&mut Visibility, Has<WolfLook>), Or<(With<HumanLook>, With<WolfLook>)>>,
+    wardrobe: Res<Wardrobe>,
+    gltfs: Res<Assets<Gltf>>,
+    mut dolls: Query<(Entity, &mut Doll, AnyOf<(&Avatar, &Corpse)>, Option<&Form>)>,
+    mut commands: Commands,
 ) {
-    for (form, children) in &avatars {
-        for &child in children {
-            if let Ok((mut visibility, wolf)) = looks.get_mut(child) {
-                visibility.set_if_neq(if wolf == (*form == Form::Wolf) {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                });
+    for (entity, mut doll, owner, form) in &mut dolls {
+        // Xác không có `Form`: sói chết giữa đêm cũng nằm lại trong hình người.
+        let form = form.copied().unwrap_or_default();
+        let (slot, dead) = seat(owner);
+        if doll.form == Some(form) {
+            continue;
+        }
+        let Some(scene) = gltfs
+            .get(&wardrobe.models[model(slot, form)].file)
+            .and_then(|gltf| gltf.scenes.first())
+        else {
+            continue;
+        };
+        if let Some(old) = doll.root {
+            commands.entity(old).try_despawn();
+        }
+        // Tâm thân cách đất 1,0; xác thì 0,15, kê thêm một chút để lưng không lún.
+        let feet = if dead { -0.08 } else { -1.0 };
+        let root = commands
+            .spawn((
+                WorldAssetRoot(scene.clone()),
+                Transform::from_xyz(0.0, feet, 0.0).with_rotation(Quat::from_rotation_y(PI)),
+                ChildOf(entity),
+            ))
+            .id();
+        doll.form = Some(form);
+        doll.root = Some(root);
+        doll.player = None;
+    }
+}
+
+/// Sơn màu và gắn hoạt ảnh ngay khi mô hình vừa hiện, để không lộ tư thế gốc dang tay.
+fn rig(
+    ready: On<WorldInstanceReady>,
+    mut wardrobe: ResMut<Wardrobe>,
+    gltfs: Res<Assets<Gltf>>,
+    mut graphs: ResMut<Assets<AnimationGraph>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    owners: Query<&ChildOf>,
+    mut dolls: Query<(&mut Doll, AnyOf<(&Avatar, &Corpse)>)>,
+    children: Query<&Children>,
+    paints: Query<(&GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
+    names: Query<&Name>,
+    mut players: Query<&mut AnimationPlayer>,
+    mut commands: Commands,
+) {
+    let Ok((mut doll, owner)) = owners
+        .get(ready.entity)
+        .and_then(|owner| dolls.get_mut(owner.parent()))
+    else {
+        return;
+    };
+    let (slot, dead) = seat(owner);
+    let form = doll.form.unwrap_or_default();
+    let Wardrobe {
+        models,
+        shirts,
+        fur,
+        glow,
+        eye,
+    } = &mut *wardrobe;
+    let model = &mut models[model(slot, form)];
+    if model.clips.is_empty()
+        && let Some(gltf) = gltfs.get(&model.file)
+    {
+        let mut graph = AnimationGraph::new();
+        for (name, clip) in &gltf.named_animations {
+            let node = graph.add_clip(clip.clone(), 1.0, graph.root);
+            model.clips.insert(name.clone(), node);
+        }
+        model.graph = graphs.add(graph);
+    }
+
+    for part in children.iter_descendants(ready.entity) {
+        if let Ok((name, paint)) = paints.get(part) {
+            let paint = match (form, name.0.as_str()) {
+                (Form::Human, "Shirt") => shirts[slot as usize].get_or_insert_with(|| {
+                    let cloth = materials.get(&paint.0).cloned().unwrap_or_default();
+                    materials.add(StandardMaterial {
+                        base_color: color(slot),
+                        ..cloth
+                    })
+                }),
+                (Form::Wolf, "Main" | "Main_Light") => &*fur,
+                _ => continue,
+            };
+            commands.entity(part).insert(MeshMaterial3d(paint.clone()));
+        }
+        // Mắt trong file quá nhỏ để thấy từ xa, mà mắt sáng là dấu hiệu nhận ra sói trong đêm.
+        if form == Form::Wolf && names.get(part).is_ok_and(|name| name.as_str() == HEAD) {
+            for x in [-0.0023, 0.0023] {
+                commands.entity(part).with_child((
+                    Mesh3d(eye.clone()),
+                    MeshMaterial3d(glow.clone()),
+                    Transform::from_xyz(x, 0.0016, 0.0018),
+                ));
             }
+        }
+        if let Ok(mut player) = players.get_mut(part) {
+            let clip = if dead {
+                DEATH
+            } else {
+                gait(form, 0.0, false).0
+            };
+            let mut transitions = AnimationTransitions::new();
+            if let Some(&node) = model.clips.get(clip) {
+                let playing = transitions.play(&mut player, node, Duration::ZERO);
+                if !dead {
+                    playing.repeat();
+                } else if doll.settled {
+                    // Quá thời lượng clip nên dừng ở tư thế cuối.
+                    playing.seek_to(60.0);
+                }
+            }
+            doll.clip = clip;
+            doll.player = Some(part);
+            commands
+                .entity(part)
+                .insert((AnimationGraphHandle(model.graph.clone()), transitions));
         }
     }
 }
@@ -398,23 +518,218 @@ fn shine(
     }
 }
 
-/// Vung tay chân theo tốc độ di chuyển.
-fn step(
+/// Clip di chuyển và tốc độ phát để bàn chân bám đất ở vận tốc `speed` (m/s).
+fn gait(form: Form, speed: f32, airborne: bool) -> (&'static str, f32) {
+    // Số chia là vận tốc bàn chân trong clip khi phát ở tốc độ gốc.
+    match form {
+        Form::Human if airborne => ("Jump_Loop", 1.0),
+        Form::Human if speed < 0.3 => ("Idle_Loop", 1.0),
+        Form::Human if speed < 3.0 => ("Walk_Loop", speed),
+        Form::Human if speed < 7.5 => ("Jog_Fwd_Loop", speed / 6.1),
+        Form::Human => ("Sprint_Loop", speed / 9.1),
+        Form::Wolf if airborne => ("Gallop_Jump", 1.0),
+        Form::Wolf if speed < 0.3 => ("Idle", 1.0),
+        Form::Wolf if speed < 3.0 => ("Walk", speed / 1.2),
+        Form::Wolf => ("Gallop", speed / 4.6),
+    }
+}
+
+/// Đòn đánh suy từ tiếng động mọi máy đều nghe, nên hình không lộ gì hơn tiếng.
+fn animate(
     time: Res<Time>,
-    mut avatars: Query<(Entity, &Transform, &mut Gait)>,
-    children: Query<&Children>,
-    mut limbs: Query<(&Limb, &mut Transform), Without<Gait>>,
+    mut sounds: MessageReader<Sound>,
+    wardrobe: Option<Res<Wardrobe>>,
+    mut avatars: Query<(&Avatar, &Pose, &Transform, &Form, &mut Gait, &mut Doll)>,
+    mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
 ) {
+    for sound in sounds.read() {
+        let Some(at) = sound.at else { continue };
+        // Người gây ra tiếng động đứng ngay tại đó; xa hơn thì là tiếng của người vừa chết.
+        let nearest = avatars
+            .iter_mut()
+            .filter(|(_, _, _, form, ..)| match sound.noise {
+                Noise::Punch => **form == Form::Human,
+                Noise::Growl => **form == Form::Wolf,
+                Noise::Hurt => true,
+                _ => false,
+            })
+            .map(|(_, pose, _, form, gait, _)| (pose.at.distance(at), form, gait))
+            .filter(|(distance, ..)| *distance < 0.7)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, form, mut gait)) = nearest else {
+            continue;
+        };
+        gait.act = Some(match (sound.noise, gait.act) {
+            // Hai cú liền nhau phải khác clip thì cú sau mới được diễn từ đầu.
+            (Noise::Punch, Some(act)) if act.clip == Act::JAB.clip => Act::CROSS,
+            (Noise::Punch, _) => Act::JAB,
+            (Noise::Growl, _) => Act::POUNCE,
+            // Đang ra đòn thì không khựng lại, nếu không đánh nhầm sẽ không thấy cú đấm.
+            (_, Some(act)) => act,
+            _ if *form == Form::Wolf => Act::WOLF_FLINCH,
+            _ => Act::FLINCH,
+        });
+    }
+
     let delta = time.delta_secs().max(1e-4);
-    for (entity, body, mut gait) in &mut avatars {
-        let moved = body.translation.xz().distance(gait.last.xz()).min(1.0);
-        gait.last = body.translation;
-        gait.stride += moved * 2.6;
-        let swing = (moved / delta / WALK_SPEED).min(1.4) * 0.6;
-        gait.swing += (swing - gait.swing) * (12.0 * delta).min(1.0);
-        for child in children.iter_descendants(entity) {
-            if let Ok((limb, mut hinge)) = limbs.get_mut(child) {
-                hinge.rotation = Quat::from_rotation_x((gait.stride + limb.0).sin() * gait.swing);
+    for (avatar, _, body, form, mut state, mut doll) in &mut avatars {
+        let moved = body.translation - state.last;
+        state.last = body.translation;
+        // Xa hơn thế là dịch chuyển tức thời, không phải chạy.
+        if moved.length() < 3.0 {
+            let speed = moved.xz().length() / delta;
+            state.speed += (speed - state.speed) * (12.0 * delta).min(1.0);
+            state.air = if moved.y.abs() / delta > 1.0 {
+                0.2
+            } else {
+                state.air - delta
+            };
+        }
+        if let Some(act) = &mut state.act {
+            act.left -= delta;
+            if act.left <= 0.0 {
+                state.act = None;
+            }
+        }
+        let (clip, rate) = state.act.map_or_else(
+            || gait(*form, state.speed, state.air > 0.0),
+            |act| (act.clip, act.rate),
+        );
+        let Some((mut player, mut transitions)) =
+            doll.player.and_then(|player| players.get_mut(player).ok())
+        else {
+            continue;
+        };
+        let Some(&node) = wardrobe
+            .as_ref()
+            .and_then(|wardrobe| wardrobe.models[model(avatar.0, *form)].clips.get(clip))
+        else {
+            continue;
+        };
+        if doll.clip != clip {
+            doll.clip = clip;
+            let playing = transitions.play(&mut player, node, FADE);
+            if state.act.is_none() {
+                playing.repeat();
+            }
+        }
+        if let Some(playing) = player.animation_mut(node) {
+            playing.set_speed(rate);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speed_picks_the_clip_and_feet_keep_up() {
+        use Form::{Human, Wolf};
+        for (form, speed, airborne, clip) in [
+            (Human, 0.0, false, "Idle_Loop"),
+            (Human, 2.25, false, "Walk_Loop"),
+            (Human, WALK_SPEED, false, "Jog_Fwd_Loop"),
+            (Human, 8.5, false, "Sprint_Loop"),
+            (Human, 8.5, true, "Jump_Loop"),
+            (Wolf, 0.0, false, "Idle"),
+            (Wolf, 2.0, false, "Walk"),
+            (Wolf, 6.25, false, "Gallop"),
+            (Wolf, 0.0, true, "Gallop_Jump"),
+        ] {
+            assert_eq!(gait(form, speed, airborne).0, clip, "{form:?} {speed}");
+        }
+        assert!((gait(Human, 6.1, false).1 - 1.0).abs() < 0.01);
+        assert!(gait(Human, 4.0, false).1 < gait(Human, 6.0, false).1);
+    }
+
+    #[test]
+    fn noises_animate_only_whoever_made_them() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .add_message::<Sound>()
+            .add_systems(Update, animate);
+        let mut spawn = |slot, x, form| {
+            let at = Vec3::new(x, 1.0, 0.0);
+            let pose = Pose { at, yaw: 0.0 };
+            app.world_mut().spawn((Avatar(slot), pose, form)).id()
+        };
+        let puncher = spawn(0, 0.0, Form::Human);
+        let bystander = spawn(1, 1.2, Form::Human);
+        let wolf = spawn(2, 0.3, Form::Wolf);
+        let mut hear = |noise: Noise, x| {
+            app.world_mut()
+                .write_message(noise.at(Vec3::new(x, 1.0, 0.0)).message);
+            app.update();
+            [puncher, bystander, wolf].map(|entity| {
+                let mut avatar = app.world_mut().entity_mut(entity);
+                avatar.get_mut::<Gait>().unwrap().act.map(|act| act.clip)
+            })
+        };
+        // Sói đứng sát bên nhưng tiếng đấm chỉ có thể của người.
+        assert_eq!(hear(Noise::Punch, 0.2), [Some("Punch_Jab"), None, None]);
+        assert_eq!(hear(Noise::Punch, 0.0), [Some("Punch_Cross"), None, None]);
+        // Đánh nhầm thì tự đau, nhưng vẫn phải thấy cú đấm.
+        assert_eq!(hear(Noise::Hurt, 0.0), [Some("Punch_Cross"), None, None]);
+        let all = hear(Noise::Growl, 0.0);
+        assert_eq!(all, [Some("Punch_Cross"), None, Some("Attack")]);
+        // Người trúng đòn đã chết nên không còn ai ở đó, người đứng gần không được giật theo.
+        assert_eq!(hear(Noise::Hurt, 2.0), all);
+        assert_eq!(hear(Noise::Hurt, 1.3)[1], Some("Hit_Chest"));
+    }
+
+    #[test]
+    fn model_files_have_every_clip_and_material_we_name() {
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            ImagePlugin::default(),
+            bevy::mesh::MeshPlugin,
+            bevy::world_serialization::WorldSerializationPlugin,
+            bevy::animation::AnimationPlugin,
+            bevy::gltf::GltfPlugin::default(),
+        ))
+        .init_asset::<StandardMaterial>()
+        .add_systems(Startup, load);
+        app.finish();
+        app.cleanup();
+        let started = std::time::Instant::now();
+        while app.world().resource::<Assets<Gltf>>().len() < FILES.len() {
+            assert!(started.elapsed().as_secs() < 60, "không nạp được mô hình");
+            app.update();
+        }
+        let files = &app.world().resource::<Wardrobe>().models;
+        let files = files.each_ref().map(|model| {
+            let gltfs = app.world().resource::<Assets<Gltf>>();
+            gltfs.get(&model.file).unwrap()
+        });
+        for slot in 0..SLOTS {
+            for form in [Form::Human, Form::Wolf] {
+                let gltf = files[model(slot, form)];
+                let moves = [0.0, 2.0, 5.0, 9.0]
+                    .into_iter()
+                    .flat_map(|speed| [false, true].map(|airborne| gait(form, speed, airborne).0));
+                let (acts, materials): (&[_], &[_]) = match form {
+                    Form::Human => (
+                        &[Act::JAB.clip, Act::CROSS.clip, Act::FLINCH.clip, DEATH],
+                        &["Shirt"],
+                    ),
+                    Form::Wolf => (
+                        &[Act::POUNCE.clip, Act::WOLF_FLINCH.clip],
+                        &["Main", "Main_Light"],
+                    ),
+                };
+                for clip in moves.chain(acts.iter().copied()) {
+                    assert!(
+                        gltf.named_animations.contains_key(clip),
+                        "thiếu clip {clip}"
+                    );
+                }
+                assert!(gltf.named_nodes.contains_key(HEAD), "thiếu xương đầu");
+                for name in materials {
+                    assert!(gltf.named_materials.contains_key(*name), "thiếu {name}");
+                }
             }
         }
     }

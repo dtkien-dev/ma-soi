@@ -1,0 +1,20 @@
+All third-party material in villager.glb, villager_f.glb and wolf.glb is CC0 1.0 Universal
+(public domain dedication): https://creativecommons.org/publicdomain/zero/1.0/
+Attribution is not required. Author of every source: Quaternius (https://quaternius.com)
+
+villager.glb, villager_f.glb
+  - Modular Character Outfits - Fantasy [Standard, free] (Legacy "Peasant" outfits, textures)
+    https://quaternius.itch.io/modular-character-outfits-fantasy
+  - Universal Base Characters [Standard, free] (heads, eyes, brows, hair, skin textures)
+    https://quaternius.itch.io/universal-base-characters
+  - Universal Animation Library [Standard, free] (animation clips)
+    https://quaternius.itch.io/universal-animation-library
+  License checked in the license text file inside each downloaded pack.
+
+wolf.glb
+  - "Wolf", via Poly Pizza
+    https://poly.pizza/m/P1gU3Qkr9r
+  License checked on the model page (CC0 1.0); the GLB itself carries no license file.
+
+Changes: parts combined, polygons reduced, textures resized and recoloured, clips retargeted
+and trimmed, wolf rescaled to half size.

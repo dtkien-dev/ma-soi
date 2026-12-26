@@ -3,12 +3,13 @@
 use std::{
     net::Ipv4Addr,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use avian3d::prelude::*;
 use bevy::{
     app::TaskPoolOptions,
+    gltf::Gltf,
     input::{
         ButtonState, InputPlugin,
         keyboard::{Key, KeyboardInput},
@@ -46,6 +47,11 @@ struct Game {
 
 impl Game {
     fn new(mode: Mode) -> Self {
+        Self::build(mode, false)
+    }
+
+    /// `models`: nạp cả mô hình thật, chậm hơn nên chỉ dùng cho test về hình.
+    fn build(mode: Mode, models: bool) -> Self {
         let mut app = App::new();
         app.add_plugins((
             // Các test đã chạy song song với nhau, mỗi game không cần thêm luồng riêng.
@@ -63,8 +69,17 @@ impl Game {
         .init_resource::<GlobalAmbientLight>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
             1.0 / 60.0,
-        )))
-        .add_plugins((RepliconPlugins, crate::game));
+        )));
+        if models {
+            app.add_plugins((
+                ImagePlugin::default(),
+                bevy::mesh::MeshPlugin,
+                bevy::world_serialization::WorldSerializationPlugin,
+                bevy::animation::AnimationPlugin,
+                bevy::gltf::GltfPlugin::default(),
+            ));
+        }
+        app.add_plugins((RepliconPlugins, crate::game));
         let window = app
             .world_mut()
             .spawn(CursorOptions {
@@ -76,6 +91,14 @@ impl Game {
         app.finish();
         app.cleanup();
         Self { app, window }
+    }
+
+    fn wait_for_models(&mut self) {
+        let started = Instant::now();
+        while self.world().resource::<Assets<Gltf>>().len() < 3 {
+            assert!(started.elapsed().as_secs() < 60, "không nạp được mô hình");
+            self.app.update();
+        }
     }
 
     /// Một mình với vai cho trước, ván đã bắt đầu.
@@ -413,6 +436,20 @@ fn striking_an_innocent_looking_person_only_hurts_yourself() {
 }
 
 #[test]
+fn striking_turns_the_body_towards_the_target() {
+    let mut game = Game::solo(Role::Villager);
+    game.freeze_bots();
+    let me = game.me();
+    game.place(me, Vec2::new(8.0, 8.0));
+    for direction in [Vec2::X, Vec2::NEG_X] {
+        game.order(Order::Strike(game_yaw(Vec2::ZERO, direction)));
+        game.run(0.6);
+        let facing = game.get::<Transform>(me).forward().xz();
+        assert!(facing.dot(direction) > 0.95, "mặt quay về {facing}");
+    }
+}
+
+#[test]
 fn hitting_a_friend_in_a_rally_hurts_nobody() {
     let mut game = Game::solo(Role::Knight);
     game.freeze_bots();
@@ -657,10 +694,21 @@ struct Network {
 
 impl Network {
     fn new() -> Self {
-        let mut network = Self {
-            host: Game::new(Mode::Host),
-            client: Game::new(Mode::Join(Ipv4Addr::LOCALHOST)),
-        };
+        let [host, client] = [Mode::Host, Mode::Join(Ipv4Addr::LOCALHOST)].map(Game::new);
+        Self::connect(host, client)
+    }
+
+    fn with_models() -> Self {
+        let [host, client] = [Mode::Host, Mode::Join(Ipv4Addr::LOCALHOST)].map(|mode| {
+            let mut game = Game::build(mode, true);
+            game.wait_for_models();
+            game
+        });
+        Self::connect(host, client)
+    }
+
+    fn connect(host: Game, client: Game) -> Self {
+        let mut network = Self { host, client };
         network.host.run(0.5);
         network.host.app.connect_client(&mut network.client.app);
         network.run(0.5);
@@ -768,4 +816,111 @@ fn garbage_input_from_the_network_is_ignored() {
     }
     game.run(0.5);
     assert!(game.at(me).distance(Vec2::new(8.0, 8.0)) < 1.0);
+}
+
+/// Mỗi nhân vật còn sống: ghế, dạng, file mô hình và số thực thể con.
+fn looks(game: &mut Game) -> Vec<(u8, Form, String, usize)> {
+    let world = game.app.world_mut();
+    let mut avatars = world.query::<(Entity, &Avatar, &Form)>();
+    let mut roots = world.query::<&WorldAssetRoot>();
+    let mut children = world.query::<&Children>();
+    let mut seen: Vec<_> = avatars
+        .iter(world)
+        .map(|(entity, avatar, form)| {
+            let tree = children.query(world);
+            let mut files = roots
+                .query(world)
+                .iter_many(tree.get(entity).unwrap())
+                .flatten()
+                .map(|root| root.0.path().unwrap().path().display().to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(files.len(), 1, "phải có đúng một mô hình: {files:?}");
+            let parts = tree.iter_descendants(entity).count();
+            (avatar.0, *form, files.remove(0), parts)
+        })
+        .collect();
+    seen.sort_by_key(|look| look.0);
+    seen
+}
+
+/// Giây thứ mấy của clip mà cái xác duy nhất đang diễn.
+fn corpse_clip_time(game: &mut Game) -> f32 {
+    let world = game.app.world_mut();
+    let corpse = world
+        .query_filtered::<Entity, With<Corpse>>()
+        .single(world)
+        .unwrap();
+    let mut children = world.query::<&Children>();
+    let mut players = world.query::<&AnimationPlayer>();
+    let player = children
+        .query(world)
+        .iter_descendants(corpse)
+        .find_map(|part| players.get(world, part).ok())
+        .expect("xác phải có mô hình");
+    player.playing_animations().next().unwrap().1.seek_time()
+}
+
+#[test]
+fn models_follow_the_seat_and_never_tell_who_is_a_wolf() {
+    let mut network = Network::with_models();
+    network.host.world().write_message(Order::Ready);
+    network.run(0.5);
+    network.host.freeze_bots();
+    let by_day = looks(&mut network.client);
+    assert_eq!(by_day.len(), SLOTS as usize);
+    for (slot, form, file, parts) in &by_day {
+        let expected = ["villager.glb", "villager_f.glb"][*slot as usize % 2];
+        assert_eq!((*form, file.as_str()), (Form::Human, expected));
+        assert!(*parts > 50, "ghế {slot} chưa có hình: {parts}");
+        assert_eq!(
+            *parts,
+            by_day[*slot as usize % 2].3,
+            "ghế {slot} khác số bộ phận"
+        );
+    }
+
+    network.host.set_clock(NIGHT);
+    network.run(0.5);
+    for game in [&mut network.host, &mut network.client] {
+        for (slot, form, file, _) in looks(game) {
+            assert_eq!(form == Form::Wolf, file == "wolf.glb", "ghế {slot}: {file}");
+        }
+    }
+    let wolves = |looks: &[(u8, Form, String, usize)]| {
+        looks.iter().filter(|look| look.1 == Form::Wolf).count()
+    };
+    assert_eq!(wolves(&looks(&mut network.client)), 2);
+
+    // Sáng ra sói không để lại dấu vết nào trong hình người.
+    network.host.set_clock(DAWN);
+    network.run(0.5);
+    assert_eq!(looks(&mut network.client), by_day);
+}
+
+#[test]
+fn corpses_fall_once_and_already_lie_down_for_latecomers() {
+    let mut network = Network::with_models();
+    network.host.world().write_message(Order::Ready);
+    network.run(0.5);
+    network.host.freeze_bots();
+    let guest = network.guest();
+    let victim = network.host.alive(innocent);
+    let victim = victim.into_iter().find(|&victim| victim != guest).unwrap();
+    network.host.world().trigger(Die { victim });
+    network.run(0.5);
+    let falling = corpse_clip_time(&mut network.client);
+    assert!((0.1..1.0).contains(&falling), "phải thấy ngã: {falling}");
+
+    let Network { host, .. } = &mut network;
+    let mut late = Game::build(Mode::Join(Ipv4Addr::LOCALHOST), true);
+    late.wait_for_models();
+    host.app.connect_client(&mut late.app);
+    for _ in 0..30 {
+        host.app.update();
+        host.app.exchange_with_client(&mut late.app);
+        late.app.update();
+        host.app.exchange_with_client(&mut late.app);
+    }
+    let lying = corpse_clip_time(&mut late);
+    assert!(lying > 2.4, "người vào sau thấy xác chết lại: {lying}");
 }
