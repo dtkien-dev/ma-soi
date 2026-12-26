@@ -5,8 +5,9 @@ use bevy_replicon::prelude::*;
 use crate::{
     net::{Mode, Server},
     round::{Round, Stage},
+    settings::{Quality, Settings},
 };
-use bevy::{light::CascadeShadowConfigBuilder, prelude::*, text::GenericFontFamily};
+use bevy::{prelude::*, text::GenericFontFamily};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -112,23 +113,13 @@ pub fn font(size: f32) -> TextFont {
 }
 
 fn setup(mut commands: Commands) {
-    let light = DirectionalLight {
-        shadow_maps_enabled: true,
-        ..default()
-    };
-    let shadows = CascadeShadowConfigBuilder {
-        maximum_distance: 90.0,
-        ..default()
-    }
-    .build();
-    commands.spawn((Sun, light, shadows.clone()));
+    commands.spawn((Sun, DirectionalLight::default()));
     commands.spawn((
         Moon,
         DirectionalLight {
             color: Color::srgb(0.6, 0.7, 1.0),
-            ..light
+            ..default()
         },
-        shadows,
         Transform::from_xyz(-1.0, 2.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
@@ -174,6 +165,7 @@ fn follow_server(round: Single<&Round>, mut clock: ResMut<Clock>) {
 
 fn update_sky(
     clock: Res<Clock>,
+    settings: Res<Settings>,
     mut sun: Single<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<Moon>)>,
     mut moon: Single<&mut DirectionalLight, With<Moon>>,
     mut sky: ResMut<ClearColor>,
@@ -190,6 +182,10 @@ fn update_sky(
     light.illuminance = 10_000.0 * (height / 0.3).clamp(0.0, 1.0);
     light.color = Color::srgb(1.0, 0.95, 0.85).mix(&Color::srgb(1.0, 0.5, 0.25), glow);
     moon.illuminance = 1_500.0 * (1.0 - daylight);
+    // Bevy vẫn tính bóng cho đèn đã tắt, tốn gấp đôi mà không thấy gì.
+    let shadows = settings.quality != Quality::Light;
+    light.shadow_maps_enabled = shadows && light.illuminance > 0.0;
+    moon.shadow_maps_enabled = shadows && moon.illuminance > 0.0;
 
     sky.0 = Color::srgb(0.02, 0.03, 0.08)
         .mix(&Color::srgb(0.45, 0.7, 0.95), daylight)
@@ -237,6 +233,32 @@ mod tests {
             let now = Clock(t).now();
             assert_eq!((now.day, now.phase, now.remaining), (day, phase, remaining));
         }
+    }
+
+    #[test]
+    fn only_lights_that_shine_cast_shadows() {
+        let mut app = App::new();
+        app.init_resource::<Clock>()
+            .init_resource::<Settings>()
+            .init_resource::<ClearColor>()
+            .init_resource::<GlobalAmbientLight>()
+            .add_systems(Startup, setup)
+            .add_systems(Update, update_sky);
+        let mut shadows = |time, quality| {
+            app.insert_resource(Clock(time));
+            app.world_mut().resource_mut::<Settings>().quality = quality;
+            app.update();
+            let world = app.world_mut();
+            let mut sun = world.query_filtered::<&DirectionalLight, With<Sun>>();
+            let sun = sun.single(world).unwrap().shadow_maps_enabled;
+            let mut moon = world.query_filtered::<&DirectionalLight, With<Moon>>();
+            (sun, moon.single(world).unwrap().shadow_maps_enabled)
+        };
+        let (noon, midnight) = (45.0, 240.0);
+        assert_eq!(shadows(noon, Quality::High), (true, false));
+        assert_eq!(shadows(midnight, Quality::Medium), (false, true));
+        assert_eq!(shadows(noon, Quality::Light), (false, false));
+        assert_eq!(shadows(midnight, Quality::Light), (false, false));
     }
 
     #[test]

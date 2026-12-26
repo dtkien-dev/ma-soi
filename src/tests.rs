@@ -9,7 +9,11 @@ use std::{
 use avian3d::prelude::*;
 use bevy::{
     app::TaskPoolOptions,
-    input::{ButtonState, InputPlugin, mouse::MouseButtonInput},
+    input::{
+        ButtonState, InputPlugin,
+        keyboard::{Key, KeyboardInput},
+        mouse::MouseButtonInput,
+    },
     prelude::*,
     state::app::StatesPlugin,
     time::TimeUpdateStrategy,
@@ -25,6 +29,7 @@ use crate::{
     net::{Input, Mode, Order, You},
     player::OrbitCamera,
     round::{Human, Role, Round, SLOTS, Stage, Wish},
+    settings::{Panel, SettingsOpen},
     village::{Door, from_house, house_of},
 };
 
@@ -220,6 +225,58 @@ fn walks_through_an_open_door_stops_at_the_wall_and_jumps() {
     game.press(KeyCode::Space);
     game.run(0.3);
     assert!(game.get::<Transform>(me).translation.y > 1.5, "phải nhảy");
+}
+
+#[test]
+fn clicking_the_settings_panel_never_strikes_or_grabs_the_mouse() {
+    let mut game = Game::solo(Role::Villager);
+    let window = game.window;
+    let grab = |game: &mut Game| game.world().get::<CursorOptions>(window).unwrap().grab_mode;
+    let panels = |game: &mut Game| {
+        let world = game.app.world_mut();
+        world.query::<&Panel>().iter(world).count()
+    };
+    let tap = |game: &mut Game| {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            game.world().write_message(KeyboardInput {
+                key_code: KeyCode::Escape,
+                logical_key: Key::Escape,
+                state,
+                text: None,
+                repeat: false,
+                window,
+            });
+            game.run(1.0 / 60.0);
+        }
+    };
+    let me = game.me();
+
+    tap(&mut game);
+    assert_eq!(
+        (grab(&mut game), panels(&mut game)),
+        (CursorGrabMode::None, 0)
+    );
+    tap(&mut game);
+    assert_eq!(panels(&mut game), 1);
+
+    let clock = game.world().resource::<Clock>().0;
+    game.click();
+    assert_eq!(
+        (grab(&mut game), panels(&mut game)),
+        (CursorGrabMode::None, 1)
+    );
+    assert_eq!(game.world().get::<Attack>(me), Some(&Attack::Ready));
+    assert!(game.world().resource::<Clock>().0 > clock, "ván vẫn chạy");
+
+    // Bấm "Đóng" nhanh tới mức nhấn và nhả nằm trong cùng một khung hình.
+    game.world().resource_mut::<SettingsOpen>().0 = false;
+    game.click();
+    assert_eq!(
+        (grab(&mut game), panels(&mut game)),
+        (CursorGrabMode::None, 0)
+    );
+    game.click();
+    assert_eq!(grab(&mut game), CursorGrabMode::Locked);
 }
 
 #[test]

@@ -11,19 +11,21 @@ use crate::{
     net::{Mode, News, You, connect, lan_address},
     player::Watching,
     round::{Role, Round, SLOTS, Stage, VOTE_TIME, Wish},
+    settings::{SettingsOpen, panel_closed},
 };
 
 const NEWS_TIME: f32 = 9.0;
 const NEWS_LINES: usize = 7;
 
 #[derive(Component)]
-struct Menu;
+pub struct Menu;
 #[derive(Component, Clone, Copy, PartialEq)]
 enum Item {
     Solo,
     Wish,
     Host,
     Join,
+    Settings,
 }
 #[derive(Component)]
 struct Notice;
@@ -53,7 +55,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (type_address, menu_keys, label_menu).run_if(|mode: Res<Mode>| *mode == Mode::Menu),
+            ((type_address, menu_keys).run_if(panel_closed), label_menu)
+                .run_if(|mode: Res<Mode>| *mode == Mode::Menu),
         )
         .add_systems(
             Update,
@@ -75,6 +78,19 @@ fn corner(node: Node) -> Node {
         position_type: PositionType::Absolute,
         ..node
     }
+}
+
+/// Nút bấm dùng chung cho menu và bảng cài đặt.
+pub fn button() -> impl Bundle {
+    (
+        Node {
+            width: px(520),
+            padding: UiRect::axes(px(20), px(12)),
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.25, 0.12, 0.1, 0.9)),
+    )
 }
 
 fn setup(mut commands: Commands) {
@@ -159,21 +175,18 @@ fn setup(mut commands: Commands) {
         ))
         .with_children(|menu| {
             menu.spawn((Text::new("MA SÓI"), font(80.0)));
-            for item in [Item::Solo, Item::Wish, Item::Host, Item::Join] {
-                menu.spawn((
-                    item,
-                    Node {
-                        width: px(520),
-                        padding: UiRect::axes(px(20), px(12)),
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.25, 0.12, 0.1, 0.9)),
-                ))
-                .with_child((Text::default(), font(24.0)))
-                .observe(move |_: On<PointerClick>, mut commands: Commands| {
-                    commands.queue(move |world: &mut World| choose(world, item));
-                });
+            for item in [
+                Item::Solo,
+                Item::Wish,
+                Item::Host,
+                Item::Join,
+                Item::Settings,
+            ] {
+                menu.spawn((item, button()))
+                    .with_child((Text::default(), font(24.0)))
+                    .observe(move |_: On<PointerClick>, mut commands: Commands| {
+                        commands.queue(move |world: &mut World| choose(world, item));
+                    });
             }
             menu.spawn((Notice, Text::default(), font(18.0)));
         });
@@ -186,6 +199,10 @@ fn choose(world: &mut World, item: Item) {
     let mode = match item {
         Item::Solo => Mode::Solo,
         Item::Host => Mode::Host,
+        Item::Settings => {
+            world.resource_mut::<SettingsOpen>().0 = true;
+            return;
+        }
         Item::Wish => {
             let mut wish = world.resource_mut::<Wish>();
             wish.0 = match wish.0 {
@@ -270,6 +287,7 @@ fn label_menu(
             Item::Host => "Mở phòng cho bạn bè".into(),
             Item::Join if address.0.is_empty() => "Vào phòng: gõ địa chỉ IP".into(),
             Item::Join => format!("Vào phòng: {} (Enter)", address.0),
+            Item::Settings => "Cài đặt (Esc)".into(),
         };
         for &child in children {
             if let Ok(mut text) = texts.get_mut(child) {
@@ -400,7 +418,7 @@ fn show_hints(
         ""
     };
     let text = format!(
-        "{}\nBấm chuột: xoay camera · Esc: thả chuột{moves}{fast}",
+        "{}\nBấm chuột: xoay camera · Esc: thả chuột, bấm lần nữa để cài đặt{moves}{fast}",
         parts.join(" · ")
     );
     hints.set_if_neq(Text(text));

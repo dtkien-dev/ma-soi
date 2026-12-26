@@ -11,6 +11,7 @@ use crate::{
     avatar::{Avatar, Layer},
     net::{Input, Mode, Order, Server, You},
     round::SLOTS,
+    settings::{Panel, Settings, panel_closed},
 };
 
 const MOUSE_SENSITIVITY: f32 = 0.003;
@@ -47,7 +48,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (act, grab_mouse, turn_camera, watch)
+            (act, grab_mouse.run_if(panel_closed), turn_camera, watch)
                 .chain()
                 .before(Server::Think)
                 .run_if(|mode: Res<Mode>| *mode != Mode::Menu),
@@ -68,7 +69,7 @@ fn setup(mut commands: Commands) {
     ));
 }
 
-fn grab_mouse(
+pub fn grab_mouse(
     mut cursor: Single<&mut CursorOptions>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -86,13 +87,15 @@ fn grab_mouse(
 fn turn_camera(
     cursor: Single<&CursorOptions>,
     motion: Res<AccumulatedMouseMotion>,
+    settings: Res<Settings>,
     mut camera: Single<&mut OrbitCamera>,
 ) {
     if cursor.grab_mode == CursorGrabMode::None {
         return;
     }
-    camera.yaw -= motion.delta.x * MOUSE_SENSITIVITY;
-    camera.pitch = (camera.pitch - motion.delta.y * MOUSE_SENSITIVITY).clamp(-1.3, 0.6);
+    let turn = motion.delta * MOUSE_SENSITIVITY * f32::from(settings.mouse_speed) / 100.0;
+    camera.yaw -= turn.x;
+    camera.pitch = (camera.pitch - turn.y).clamp(-1.3, 0.6);
 }
 
 // Chạy trước grab_mouse, để cú bấm dùng để khóa chuột không thành đòn đánh.
@@ -153,6 +156,7 @@ fn watch(
     you: Res<You>,
     mouse: Res<ButtonInput<MouseButton>>,
     avatars: Query<&Avatar>,
+    panel: Query<(), With<Panel>>,
     mut watching: ResMut<Watching>,
 ) {
     if let Some(slot) = you.slot {
@@ -160,7 +164,8 @@ fn watch(
         return;
     }
     let alive = |slot: u8| avatars.iter().any(|avatar| avatar.0 == slot);
-    if mouse.just_pressed(MouseButton::Left) || !alive(watching.0) {
+    let clicked = mouse.just_pressed(MouseButton::Left) && panel.is_empty();
+    if clicked || !alive(watching.0) {
         let next = (1..=SLOTS)
             .map(|step| (watching.0 + step) % SLOTS)
             .find(|&slot| alive(slot));
