@@ -1,6 +1,10 @@
 //! Chạy cả game không cửa sổ, với đồng hồ giả 60 nhịp mỗi giây.
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{
+    net::Ipv4Addr,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    time::Duration,
+};
 
 use avian3d::prelude::*;
 use bevy::{
@@ -27,6 +31,7 @@ use crate::{
 const DUSK: f32 = 90.0;
 const NIGHT: f32 = 180.0;
 const DAWN: f32 = 300.0;
+/// Số ván toàn bot; đặt `GAMES=200` khi cần đo cân bằng.
 const GAMES: usize = 8;
 
 struct Game {
@@ -351,6 +356,21 @@ fn striking_an_innocent_looking_person_only_hurts_yourself() {
 }
 
 #[test]
+fn hitting_a_friend_in_a_rally_hurts_nobody() {
+    let mut game = Game::solo(Role::Knight);
+    game.freeze_bots();
+    let me = game.me();
+    let friend = game.alive(|role| role == Role::Villager)[0];
+    game.place(friend, Vec2::new(8.0, 6.8));
+    game.aim(Vec2::new(8.0, 8.0), Vec2::new(8.0, 6.8));
+    game.order(Order::Skill(0.0));
+    game.click();
+    assert!(matches!(game.get::<Attack>(me), Attack::Recovering(_)));
+    assert_eq!(game.health(me), MAX_HEALTH);
+    assert_eq!(game.health(friend), MAX_HEALTH);
+}
+
+#[test]
 fn wanted_person_can_be_beaten_and_is_pardoned_when_time_runs_out() {
     let mut game = Game::solo(Role::Villager);
     game.freeze_bots();
@@ -373,6 +393,34 @@ fn wanted_person_can_be_beaten_and_is_pardoned_when_time_runs_out() {
     game.set_clock(DUSK + crate::round::HUNT_END);
     assert_eq!(game.round().wanted, None);
     assert_eq!(game.health(target), MAX_HEALTH);
+}
+
+#[test]
+fn fast_forward_speeds_up_the_world_whenever_people_act() {
+    let mut game = Game::solo(Role::Villager);
+    let measure = |game: &mut Game, start: f32| {
+        game.set_clock(start);
+        let elapsed = |game: &Game| {
+            let world = game.app.world();
+            let time = world.resource::<Time<Virtual>>().elapsed_secs();
+            (world.resource::<Clock>().0, time)
+        };
+        let before = elapsed(game);
+        game.run(1.0);
+        let after = elapsed(game);
+        (after.0 - before.0, after.1 - before.1)
+    };
+    game.press(KeyCode::KeyT);
+    let (clock, world) = measure(&mut game, 10.0);
+    assert!(clock > 25.0 && world < 1.1, "ngày: {clock} s, {world} s");
+    let (clock, world) = measure(&mut game, DUSK + 1.0);
+    assert!(clock > 4.0, "hoàng hôn: {clock} s");
+    assert!((clock - world).abs() < 0.1, "lệch: {clock} s, {world} s");
+    game.world()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .release(KeyCode::KeyT);
+    let (clock, _) = measure(&mut game, DUSK + 1.0);
+    assert!((clock - 1.0).abs() < 0.1, "thả T: {clock} s");
 }
 
 #[test]
@@ -493,15 +541,23 @@ fn both_sides_can_win_and_a_new_round_follows() {
 /// Ván toàn bot phải tự kết thúc được và đúng luật từng đêm. Tỉ lệ thắng chỉ in ra để cân bằng.
 #[test]
 fn bot_only_rounds_finish() {
-    let wins = std::thread::scope(|scope| {
-        let games: Vec<_> = (0..GAMES).map(|_| scope.spawn(play_bots)).collect();
-        games
-            .into_iter()
-            .map(|game| game.join().unwrap())
-            .filter(|won| *won)
-            .count()
+    let total = std::env::var("GAMES").map_or(GAMES, |games| games.parse().unwrap());
+    let left = AtomicUsize::new(total);
+    let play_all = || {
+        let mut wins = 0;
+        while left
+            .try_update(Relaxed, Relaxed, |left| left.checked_sub(1))
+            .is_ok()
+        {
+            wins += usize::from(play_bots());
+        }
+        wins
+    };
+    let wins: usize = std::thread::scope(|scope| {
+        let tables: Vec<_> = (0..GAMES).map(|_| scope.spawn(play_all)).collect();
+        tables.into_iter().map(|table| table.join().unwrap()).sum()
     });
-    println!("dân thắng {wins}/{GAMES} ván");
+    println!("dân thắng {wins}/{total} ván");
 }
 
 fn play_bots() -> bool {

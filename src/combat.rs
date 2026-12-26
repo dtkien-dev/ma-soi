@@ -301,8 +301,8 @@ fn attack(
                         if allowed {
                             let damage = if status.rally > 0.0 { 2 } else { 1 };
                             commands.trigger(Hurt { victim, damage });
-                        } else if round.wanted.is_none() {
-                            // Đang vây bắt đông người thì đấm nhầm không bị phạt.
+                        } else if round.wanted.is_none() && status.rally == 0.0 {
+                            // Đang vây bắt hoặc xúm vào đánh sói thì đấm nhầm không bị phạt.
                             commands.trigger(Hurt {
                                 victim: me,
                                 damage: 1,

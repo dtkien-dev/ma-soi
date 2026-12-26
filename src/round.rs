@@ -23,6 +23,7 @@ const KILLS_PER_NIGHT: u32 = 1;
 /// Hoàng hôn 90 giây: họp làng, truy nã, rồi còn lại để về nhà.
 pub const VOTE_TIME: f32 = 30.0;
 pub const HUNT_END: f32 = 65.0;
+/// Đủ từng này phiếu là truy nã được, dù chưa quá nửa làng.
 const VOTES_NEEDED: usize = 3;
 /// Người bị truy nã được thêm máu để còn cơ hội chạy.
 const WANTED_HEALTH: u8 = 9;
@@ -482,8 +483,9 @@ fn bots_vote(
     }
 }
 
-/// Người nhiều phiếu nhất, nếu đủ phiếu và không hòa.
-fn verdict(votes: &[Option<u8>]) -> Option<u8> {
+/// Người nhiều phiếu nhất, nếu đủ phiếu và không hòa. Làng còn ít người thì chỉ cần quá nửa,
+/// nếu không hai người dân cuối cùng chẳng bao giờ truy nã được con sói còn lại.
+fn verdict(votes: &[Option<u8>], alive: usize) -> Option<u8> {
     let mut counts = [0; SLOTS as usize];
     for vote in votes.iter().flatten() {
         counts[*vote as usize] += 1;
@@ -491,7 +493,7 @@ fn verdict(votes: &[Option<u8>]) -> Option<u8> {
     let most = *counts.iter().max()?;
     let mut leaders = (0..SLOTS).filter(|slot| counts[*slot as usize] == most);
     let first = leaders.next()?;
-    (most >= VOTES_NEEDED && leaders.next().is_none()).then_some(first)
+    (most >= VOTES_NEEDED.min(alive / 2 + 1) && leaders.next().is_none()).then_some(first)
 }
 
 fn judge(
@@ -522,7 +524,7 @@ fn judge(
     }
     if hunting && clock.elapsed() >= VOTE_TIME && *decided != Some(clock.day()) {
         *decided = Some(clock.day());
-        round.wanted = verdict(&round.votes);
+        round.wanted = verdict(&round.votes, avatars.iter().count());
         match round.wanted {
             Some(wanted) => {
                 for (avatar, mut status) in &mut avatars {
@@ -718,11 +720,14 @@ mod tests {
     }
 
     #[test]
-    fn verdict_needs_three_votes_and_no_tie() {
+    fn verdict_needs_enough_votes_and_no_tie() {
         let votes = |list: &[u8]| list.iter().map(|v| Some(*v)).collect::<Vec<_>>();
-        assert_eq!(verdict(&votes(&[1, 1, 1, 2])), Some(1));
-        assert_eq!(verdict(&votes(&[1, 1, 2])), None);
-        assert_eq!(verdict(&votes(&[1, 1, 1, 2, 2, 2])), None);
-        assert_eq!(verdict(&[None, None]), None);
+        assert_eq!(verdict(&votes(&[1, 1, 1, 2]), 8), Some(1));
+        assert_eq!(verdict(&votes(&[1, 1, 2]), 8), None);
+        assert_eq!(verdict(&votes(&[1, 1, 1, 2, 2, 2]), 8), None);
+        assert_eq!(verdict(&[None, None], 8), None);
+        // Còn hai dân một sói: hai phiếu là quá nửa.
+        assert_eq!(verdict(&votes(&[1, 1, 2]), 3), Some(1));
+        assert_eq!(verdict(&votes(&[1, 1, 2]), 4), None);
     }
 }

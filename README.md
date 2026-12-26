@@ -25,8 +25,9 @@ cargo run --release          # chạy từ mã nguồn, lần đầu biên dịc
 | Bình minh | 15 giây | Sói về hình người, cửa được sửa |
 
 - **Dân thắng** khi hết sói. **Sói thắng** khi số sói bằng hoặc hơn số người còn lại.
-- Cần ít nhất 3 phiếu và không hòa thì mới có người bị truy nã.
-- Chỉ đánh được sói đang hiện hình hoặc người bị truy nã. Đánh người khác thì tự mất máu.
+- Cần 3 phiếu (hoặc quá nửa khi làng còn 3 người) và không hòa thì mới có người bị truy nã.
+- Chỉ đánh được sói đang hiện hình hoặc người bị truy nã. Đánh người khác thì tự mất máu, trừ lúc
+  cả làng đang truy nã hoặc bạn đang được Kỵ sĩ hiệu triệu.
 - Người chết theo dõi người còn sống và gây tiếng động được.
 
 ## Vai

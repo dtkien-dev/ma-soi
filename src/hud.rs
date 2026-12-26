@@ -137,6 +137,8 @@ fn setup(mut commands: Commands) {
                     font(18.0),
                     TextColor(color(slot).lighter(0.15)),
                     BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+                    // Chưa vào ván thì dòng trống vẫn hiện nền thành một vạch đen.
+                    Visibility::Hidden,
                 ));
             }
         });
@@ -386,13 +388,19 @@ fn show_hints(
         }
     }
     parts.retain(|part| !part.is_empty());
+    // Người chết chỉ xoay camera, phần còn lại đã ghi ở dòng trạng thái.
+    let moves = if you.slot.is_some() {
+        " · WASD: đi · Shift: chạy · Space: nhảy · 1-8: bỏ phiếu/tố cáo"
+    } else {
+        ""
+    };
     let fast = if *mode == Mode::Solo {
         " · Giữ T: tua"
     } else {
         ""
     };
     let text = format!(
-        "{}\nBấm chuột: xoay camera · Esc: thả chuột · WASD: đi · Shift: chạy · Space: nhảy · 1-8: bỏ phiếu/tố cáo{fast}",
+        "{}\nBấm chuột: xoay camera · Esc: thả chuột{moves}{fast}",
         parts.join(" · ")
     );
     hints.set_if_neq(Text(text));
@@ -403,10 +411,11 @@ fn show_rows(
     you: Res<You>,
     round: Option<Single<&Round>>,
     avatars: Query<&Avatar>,
-    mut rows: Query<(&Row, &mut Text)>,
+    mut rows: Query<(&Row, &mut Text, &mut Visibility)>,
 ) {
     let Some(round) = round else { return };
-    for (row, mut text) in &mut rows {
+    for (row, mut text, mut visibility) in &mut rows {
+        visibility.set_if_neq(Visibility::Inherited);
         let slot = row.0;
         let mut line = format!("{} {}", slot + 1, name(slot));
         if you.slot == Some(slot) {

@@ -24,8 +24,10 @@ const PHASES: [(Phase, f32, f32, f32); 4] = [
     (Phase::Dawn, 15.0, 350.0, 375.0),
 ];
 pub const CYCLE: f32 = 315.0;
-/// Giữ T để tua thời gian khi chơi một mình.
-const FAST_FORWARD: f32 = 30.0;
+/// Giữ T để tua khi chơi một mình. Ban ngày và bình minh không có gì xảy ra nên chỉ cần tua đồng
+/// hồ; lúc khác phải tua cả thế giới, nếu không người bị truy nã luôn thoát vì chẳng ai chạy kịp.
+const SKIP_CLOCK: f32 = 30.0;
+const SPEED_UP_WORLD: f32 = 5.0;
 
 /// Số giây đã trôi qua kể từ đầu ngày thứ nhất.
 #[derive(Resource, Default)]
@@ -148,17 +150,22 @@ fn tick(
     keys: Res<ButtonInput<KeyCode>>,
     mode: Res<Mode>,
     round: Single<&Round>,
+    mut world_time: ResMut<Time<Virtual>>,
     mut clock: ResMut<Clock>,
 ) {
-    if round.stage != Stage::Playing {
-        return;
-    }
-    let speed = if *mode == Mode::Solo && keys.pressed(KeyCode::KeyT) {
-        FAST_FORWARD
-    } else {
-        1.0
+    let playing = round.stage == Stage::Playing;
+    let skipping = playing && *mode == Mode::Solo && keys.pressed(KeyCode::KeyT);
+    let (clock_speed, world_speed) = match clock.phase() {
+        _ if !skipping => (1.0, 1.0),
+        Phase::Day | Phase::Dawn => (SKIP_CLOCK, 1.0),
+        Phase::Dusk | Phase::Night => (1.0, SPEED_UP_WORLD),
     };
-    clock.0 += time.delta_secs() * speed;
+    if world_time.relative_speed() != world_speed {
+        world_time.set_relative_speed(world_speed);
+    }
+    if playing {
+        clock.0 += time.delta_secs() * clock_speed;
+    }
 }
 
 fn follow_server(round: Single<&Round>, mut clock: ResMut<Clock>) {
