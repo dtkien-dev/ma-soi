@@ -1,0 +1,658 @@
+//! Chạy cả game không cửa sổ, với đồng hồ giả 60 nhịp mỗi giây.
+
+use std::{net::Ipv4Addr, time::Duration};
+
+use avian3d::prelude::*;
+use bevy::{
+    app::TaskPoolOptions,
+    input::{ButtonState, InputPlugin, mouse::MouseButtonInput},
+    prelude::*,
+    state::app::StatesPlugin,
+    time::TimeUpdateStrategy,
+    window::{CursorGrabMode, CursorOptions},
+};
+use bevy_replicon::{prelude::*, test_app::ServerTestAppExt};
+
+use crate::{
+    avatar::{Avatar, Corpse, Form},
+    bots::Bot,
+    clock::{Clock, Phase},
+    combat::{Attack, Bite, Die, Hurt, MAX_HEALTH, Status},
+    net::{Input, Mode, Order, You},
+    player::OrbitCamera,
+    round::{Human, Role, Round, SLOTS, Stage, Wish},
+    village::{Door, from_house, house_of},
+};
+
+const DUSK: f32 = 90.0;
+const NIGHT: f32 = 180.0;
+const DAWN: f32 = 300.0;
+const GAMES: usize = 8;
+
+struct Game {
+    app: App,
+    window: Entity,
+}
+
+impl Game {
+    fn new(mode: Mode) -> Self {
+        let mut app = App::new();
+        app.add_plugins((
+            // Các test đã chạy song song với nhau, mỗi game không cần thêm luồng riêng.
+            MinimalPlugins.set(TaskPoolPlugin {
+                task_pool_options: TaskPoolOptions::with_num_threads(1),
+            }),
+            StatesPlugin,
+            TransformPlugin,
+            AssetPlugin::default(),
+            InputPlugin,
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .init_resource::<ClearColor>()
+        .init_resource::<GlobalAmbientLight>()
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / 60.0,
+        )))
+        .add_plugins((RepliconPlugins, crate::game));
+        let window = app
+            .world_mut()
+            .spawn(CursorOptions {
+                grab_mode: CursorGrabMode::Locked,
+                ..default()
+            })
+            .id();
+        app.insert_resource(mode);
+        app.finish();
+        app.cleanup();
+        Self { app, window }
+    }
+
+    /// Một mình với vai cho trước, ván đã bắt đầu.
+    fn solo(role: Role) -> Self {
+        let mut game = Self::new(Mode::Solo);
+        game.app.insert_resource(Wish(Some(role)));
+        game.run(1.0);
+        game
+    }
+
+    fn run(&mut self, seconds: f32) {
+        for _ in 0..(seconds * 60.0).round() as u32 {
+            self.app.update();
+        }
+    }
+
+    fn world(&mut self) -> &mut World {
+        self.app.world_mut()
+    }
+
+    fn set_clock(&mut self, seconds: f32) {
+        self.world().resource_mut::<Clock>().0 = seconds;
+        self.run(0.1);
+    }
+
+    fn press(&mut self, key: KeyCode) {
+        self.world()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+    }
+
+    fn click(&mut self) {
+        let window = self.window;
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            self.world().write_message(MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window,
+            });
+            self.run(1.0 / 60.0);
+        }
+        self.run(2.0 / 60.0);
+    }
+
+    fn order(&mut self, order: Order) {
+        self.world().write_message(order);
+        self.run(0.1);
+    }
+
+    /// Bot đứng yên, để test chỉ đo thứ cần đo.
+    fn freeze_bots(&mut self) {
+        let bots: Vec<_> = self
+            .world()
+            .query_filtered::<Entity, With<Bot>>()
+            .iter(self.app.world())
+            .collect();
+        for bot in bots {
+            self.world().entity_mut(bot).remove::<Bot>();
+            self.world()
+                .entity_mut(bot)
+                .insert(crate::combat::Intent::default());
+        }
+    }
+
+    fn me(&mut self) -> Entity {
+        self.world()
+            .query::<(Entity, &Human, &Avatar)>()
+            .iter(self.app.world())
+            .find(|(_, human, _)| human.0 == ClientId::Server)
+            .unwrap()
+            .0
+    }
+
+    fn get<C: Component + Clone>(&mut self, entity: Entity) -> C {
+        self.app.world().get::<C>(entity).unwrap().clone()
+    }
+
+    fn at(&mut self, entity: Entity) -> Vec2 {
+        self.get::<Transform>(entity).translation.xz()
+    }
+
+    fn place(&mut self, entity: Entity, at: Vec2) {
+        self.world().get_mut::<Position>(entity).unwrap().0 = Vec3::new(at.x, 1.0, at.y);
+        self.world().get_mut::<LinearVelocity>(entity).unwrap().0 = Vec3::ZERO;
+    }
+
+    fn look(&mut self, direction: Vec2) {
+        let mut cameras = self.app.world_mut().query::<&mut OrbitCamera>();
+        cameras.single_mut(self.app.world_mut()).unwrap().yaw = (-direction.x).atan2(-direction.y);
+    }
+
+    /// Đặt mình tại `from`, camera nhìn về `to`.
+    fn aim(&mut self, from: Vec2, to: Vec2) {
+        let me = self.me();
+        self.place(me, from);
+        self.look(to - from);
+        self.run(0.1);
+    }
+
+    fn alive(&mut self, role: impl Fn(Role) -> bool) -> Vec<Entity> {
+        self.world()
+            .query_filtered::<(Entity, &Role), With<Avatar>>()
+            .iter(self.app.world())
+            .filter(|(_, dealt)| role(**dealt))
+            .map(|(entity, _)| entity)
+            .collect()
+    }
+
+    fn round(&mut self) -> Round {
+        let mut rounds = self.app.world_mut().query::<&Round>();
+        rounds.single(self.app.world()).unwrap().clone()
+    }
+
+    fn door_health(&mut self, house: usize) -> u8 {
+        self.world()
+            .query::<&Door>()
+            .iter(self.app.world())
+            .find(|door| door.house == house)
+            .unwrap()
+            .health
+    }
+
+    fn health(&mut self, entity: Entity) -> u8 {
+        self.app.world().get::<Status>(entity).unwrap().health
+    }
+}
+
+fn innocent(role: Role) -> bool {
+    role != Role::Wolf
+}
+
+fn wolf(role: Role) -> bool {
+    role == Role::Wolf
+}
+
+#[test]
+fn walks_through_an_open_door_stops_at_the_wall_and_jumps() {
+    let mut game = Game::solo(Role::Wolf);
+    let me = game.me();
+    // Nhà số 0 ở z = 20, cửa ở z = 17.6, mặt trong tường sau ở z = 22.3.
+    game.aim(Vec2::new(0.0, 6.0), Vec2::ZERO);
+    game.press(KeyCode::KeyS);
+    game.run(6.0);
+    let inside = game.at(me);
+    assert!((21.5..22.3).contains(&inside.y), "trong nhà: {inside}");
+
+    game.press(KeyCode::Space);
+    game.run(0.3);
+    assert!(game.get::<Transform>(me).translation.y > 1.5, "phải nhảy");
+}
+
+#[test]
+fn closed_door_stops_wolves_only_and_opens_from_inside() {
+    for (role, blocked) in [(Role::Wolf, true), (Role::Knight, false)] {
+        let mut game = Game::solo(role);
+        game.freeze_bots();
+        let me = game.me();
+        game.set_clock(NIGHT);
+        game.aim(Vec2::new(0.0, 12.0), Vec2::new(0.0, 20.0));
+        game.press(KeyCode::KeyW);
+        game.run(3.0);
+        let at = game.at(me);
+        assert_eq!(at.y < 17.6, blocked, "{role:?} đứng tại {at}");
+
+        if blocked {
+            game.aim(from_house(0, Vec2::ZERO), Vec2::ZERO);
+            game.run(3.0);
+            let at = game.at(me);
+            assert!(at.y < 16.0, "sói phải ra được khỏi nhà: {at}");
+        }
+    }
+}
+
+#[test]
+fn everyone_is_home_before_night_on_several_days() {
+    let mut game = Game::solo(Role::Villager);
+    let me = game.me();
+    game.world().entity_mut(me).despawn();
+    for day in 0..4 {
+        let start = day as f32 * crate::clock::CYCLE;
+        game.set_clock(start);
+        game.run(15.0);
+        // Bỏ qua phần truy nã, còn đúng 25 giây để về nhà.
+        game.set_clock(start + DUSK + crate::round::HUNT_END);
+        game.run(23.0);
+        for bot in game.alive(|_| true) {
+            let at = game.at(bot);
+            assert!(house_of(at).is_some(), "ngày {day}, còn ở ngoài: {at}");
+        }
+    }
+}
+
+#[test]
+fn missing_a_pounce_stuns_the_wolf() {
+    let mut game = Game::solo(Role::Wolf);
+    game.freeze_bots();
+    let me = game.me();
+    game.set_clock(NIGHT);
+    assert_eq!(game.get::<Form>(me), Form::Wolf);
+    let from = Vec2::new(8.0, 40.0);
+    game.aim(from, Vec2::new(8.0, 50.0));
+    game.click();
+    game.run(0.5);
+    let leap = game.at(me).distance(from);
+    assert!((3.5..6.0).contains(&leap), "vồ xa {leap} m");
+    assert!(matches!(game.get::<Attack>(me), Attack::Recovering(left) if left > 1.2));
+    game.run(2.0);
+    assert_eq!(game.get::<Attack>(me), Attack::Ready);
+}
+
+#[test]
+fn wolf_breaks_a_door_bites_once_and_the_night_ends_early() {
+    let mut game = Game::solo(Role::Wolf);
+    game.freeze_bots();
+    game.set_clock(NIGHT);
+    let victim = game.alive(innocent)[0];
+    game.place(victim, from_house(2, Vec2::new(0.0, 0.5)));
+    for health in [2, 1, 0] {
+        game.aim(
+            from_house(2, Vec2::new(0.0, -5.0)),
+            from_house(2, Vec2::ZERO),
+        );
+        game.click();
+        game.run(1.2);
+        assert_eq!(game.door_health(2), health);
+    }
+    assert_eq!(game.alive(innocent).len(), 6);
+    game.aim(
+        from_house(2, Vec2::new(0.0, -2.5)),
+        from_house(2, Vec2::new(0.0, 0.5)),
+    );
+    game.click();
+    game.run(0.6);
+    assert_eq!(game.alive(innocent).len(), 5, "phải cắn chết");
+    assert_eq!(
+        game.world()
+            .query::<&Corpse>()
+            .iter(game.app.world())
+            .count(),
+        1
+    );
+    let clock = game.app.world().resource::<Clock>().0;
+    assert!(clock > DAWN - 13.0, "sói no thì trời mau sáng: {clock}");
+    game.run(14.0);
+    assert_eq!(game.door_health(2), 3, "cửa được sửa khi trời sáng");
+}
+
+#[test]
+fn two_wolves_biting_in_the_same_frame_kill_only_one() {
+    let mut game = Game::solo(Role::Villager);
+    game.freeze_bots();
+    game.set_clock(NIGHT);
+    let wolves = game.alive(wolf);
+    let victims = game.alive(innocent);
+    for (&victim, &wolf) in victims.iter().zip(&wolves) {
+        game.world().trigger(Bite { victim, wolf });
+    }
+    game.run(0.1);
+    assert_eq!(game.alive(innocent).len(), 5);
+}
+
+#[test]
+fn striking_an_innocent_looking_person_only_hurts_yourself() {
+    let mut game = Game::solo(Role::Villager);
+    game.freeze_bots();
+    let me = game.me();
+    for target in [
+        game.alive(wolf)[0],
+        game.alive(|role| role == Role::Villager)[0],
+    ] {
+        if target == me {
+            continue;
+        }
+        let before = game.health(me);
+        game.place(target, Vec2::new(8.0, 6.8));
+        game.aim(Vec2::new(8.0, 8.0), Vec2::new(8.0, 6.8));
+        game.click();
+        game.run(0.8);
+        assert_eq!(game.health(target), MAX_HEALTH);
+        assert_eq!(game.health(me), before - 1);
+        game.place(target, Vec2::new(30.0, 40.0));
+    }
+}
+
+#[test]
+fn wanted_person_can_be_beaten_and_is_pardoned_when_time_runs_out() {
+    let mut game = Game::solo(Role::Villager);
+    game.freeze_bots();
+    let target = game.alive(wolf)[0];
+    let slot = game.get::<Avatar>(target).0;
+    game.set_clock(DUSK);
+    {
+        let mut rounds = game.app.world_mut().query::<&mut Round>();
+        let mut round = rounds.single_mut(game.app.world_mut()).unwrap();
+        round.votes = [Some(slot); SLOTS as usize];
+    }
+    game.set_clock(DUSK + crate::round::VOTE_TIME);
+    assert_eq!(game.round().wanted, Some(slot));
+    let before = game.health(target);
+    game.place(target, Vec2::new(8.0, 6.8));
+    game.aim(Vec2::new(8.0, 8.0), Vec2::new(8.0, 6.8));
+    game.click();
+    assert_eq!(game.health(target), before - 1);
+
+    game.set_clock(DUSK + crate::round::HUNT_END);
+    assert_eq!(game.round().wanted, None);
+    assert_eq!(game.health(target), MAX_HEALTH);
+}
+
+#[test]
+fn every_special_role_can_use_its_skill() {
+    let near = Vec2::new(8.0, 6.0);
+    let mine = Vec2::new(8.0, 8.0);
+
+    let mut game = Game::solo(Role::Guard);
+    game.freeze_bots();
+    game.set_clock(NIGHT);
+    let friend = game.alive(|role| role == Role::Villager)[0];
+    let beast = game.alive(wolf)[0];
+    game.place(friend, near);
+    game.aim(mine, near);
+    game.press(KeyCode::KeyQ);
+    game.order(Order::Skill(game_yaw(mine, near)));
+    let bite = |game: &mut Game| {
+        game.world().trigger(Bite {
+            victim: friend,
+            wolf: beast,
+        });
+        game.run(0.1);
+    };
+    bite(&mut game);
+    assert_eq!(
+        game.alive(innocent).len(),
+        6,
+        "khiên phải đỡ được cú vồ đầu"
+    );
+    bite(&mut game);
+    assert_eq!(game.alive(innocent).len(), 5, "khiên chỉ đỡ một lần");
+
+    let mut game = Game::solo(Role::Witch);
+    game.freeze_bots();
+    let victims = game.alive(|role| role == Role::Villager);
+    game.place(victims[0], near);
+    game.run(0.1);
+    game.world().trigger(Die { victim: victims[0] });
+    game.aim(mine, near);
+    assert_eq!(game.alive(innocent).len(), 5);
+    game.order(Order::Skill(0.0));
+    assert_eq!(game.alive(innocent).len(), 6, "bình cứu");
+    let wolves = game.alive(wolf);
+    for body in game.alive(innocent) {
+        if body != game.me() {
+            game.place(body, Vec2::new(40.0, 40.0));
+        }
+    }
+    game.place(wolves[0], near);
+    game.aim(mine, near);
+    game.order(Order::Poison(game_yaw(mine, near)));
+    assert_eq!(game.alive(wolf).len(), 1, "bình độc");
+
+    let mut game = Game::solo(Role::Hunter);
+    game.freeze_bots();
+    let me = game.me();
+    let wolves = game.alive(wolf);
+    game.place(wolves[0], Vec2::new(8.0, -8.0));
+    game.aim(mine, Vec2::new(8.0, -8.0));
+    game.world().trigger(Hurt {
+        victim: me,
+        damage: u8::MAX,
+    });
+    game.run(0.5);
+    assert_eq!(game.alive(innocent).len(), 6, "thợ săn còn được bắn");
+    game.click();
+    game.run(0.1);
+    assert_eq!(game.alive(wolf).len(), 1, "phát cuối");
+    assert_eq!(game.alive(innocent).len(), 5, "bắn xong thì chết");
+
+    let mut game = Game::solo(Role::Knight);
+    game.freeze_bots();
+    game.order(Order::Skill(0.0));
+    let rallied = game
+        .world()
+        .query::<&Status>()
+        .iter(game.app.world())
+        .filter(|status| status.rally > 0.0)
+        .count();
+    assert!(rallied >= 2, "chỉ {rallied} người nghe hiệu triệu");
+
+    let mut game = Game::solo(Role::Seer);
+    game.freeze_bots();
+    let target = game.alive(wolf)[0];
+    game.set_clock(NIGHT);
+    game.place(target, near);
+    game.aim(mine, near);
+    game.order(Order::Skill(game_yaw(mine, near)));
+    assert!(!game.app.world().resource::<You>().skill_ready);
+}
+
+fn game_yaw(from: Vec2, to: Vec2) -> f32 {
+    crate::combat::yaw_of(to - from)
+}
+
+#[test]
+fn both_sides_can_win_and_a_new_round_follows() {
+    for (losers, village_won) in [(wolf as fn(Role) -> bool, true), (innocent, false)] {
+        let mut game = Game::solo(Role::Villager);
+        for victim in game.alive(losers) {
+            if game.alive(wolf).len() < game.alive(innocent).len() || village_won {
+                game.world().trigger(Die { victim });
+                game.run(0.1);
+            }
+        }
+        let round = game.round();
+        assert_eq!(round.stage, Stage::Over { village_won });
+        assert!(
+            round.roles.iter().all(Option::is_some),
+            "hết ván thì lộ hết vai"
+        );
+        game.run(16.0);
+        assert_eq!(game.round().stage, Stage::Playing);
+        assert_eq!(game.alive(|_| true).len(), SLOTS as usize);
+    }
+}
+
+/// Ván toàn bot phải tự kết thúc được và đúng luật từng đêm. Tỉ lệ thắng chỉ in ra để cân bằng.
+#[test]
+fn bot_only_rounds_finish() {
+    let wins = std::thread::scope(|scope| {
+        let games: Vec<_> = (0..GAMES).map(|_| scope.spawn(play_bots)).collect();
+        games
+            .into_iter()
+            .map(|game| game.join().unwrap())
+            .filter(|won| *won)
+            .count()
+    });
+    println!("dân thắng {wins}/{GAMES} ván");
+}
+
+fn play_bots() -> bool {
+    let mut game = Game::new(Mode::Solo);
+    game.run(0.5);
+    // Nửa số khung hình cho nhanh; vật lý vẫn chạy theo nhịp cố định riêng.
+    game.app
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / 30.0,
+        )));
+    let me = game.me();
+    let slot = game.get::<Avatar>(me).0;
+    game.world()
+        .entity_mut(me)
+        .remove::<Human>()
+        .insert(Bot::new(slot));
+    let mut at_nightfall = (0, 0);
+    for _ in 0..2000 {
+        game.run(1.0);
+        let clock = Clock(game.app.world().resource::<Clock>().0);
+        if let Stage::Over { village_won } = game.round().stage {
+            return village_won;
+        }
+        let alive = game.alive(innocent).len();
+        match clock.phase() {
+            // Ban ngày không có gì để đo.
+            Phase::Day => game.world().resource_mut::<Clock>().hurry(1.0),
+            Phase::Night if at_nightfall.0 != clock.day() => at_nightfall = (clock.day(), alive),
+            Phase::Night => assert!(alive + 1 >= at_nightfall.1, "một đêm chết quá một người"),
+            _ => {}
+        }
+    }
+    panic!("ván không kết thúc");
+}
+
+struct Network {
+    host: Game,
+    client: Game,
+}
+
+impl Network {
+    fn new() -> Self {
+        let mut network = Self {
+            host: Game::new(Mode::Host),
+            client: Game::new(Mode::Join(Ipv4Addr::LOCALHOST)),
+        };
+        network.host.run(0.5);
+        network.host.app.connect_client(&mut network.client.app);
+        network.run(0.5);
+        network
+    }
+
+    fn run(&mut self, seconds: f32) {
+        for _ in 0..(seconds * 60.0).round() as u32 {
+            self.host.app.update();
+            self.host.app.exchange_with_client(&mut self.client.app);
+            self.client.app.update();
+            self.host.app.exchange_with_client(&mut self.client.app);
+        }
+    }
+
+    fn you(&self) -> You {
+        self.client.app.world().resource::<You>().clone()
+    }
+
+    /// Nhân vật của khách, trên máy chủ.
+    fn guest(&mut self) -> Entity {
+        let slot = self.you().slot.unwrap();
+        self.host
+            .alive(|_| true)
+            .into_iter()
+            .find(|&entity| self.host.app.world().get::<Avatar>(entity) == Some(&Avatar(slot)))
+            .unwrap()
+    }
+}
+
+#[test]
+fn guest_joins_plays_and_never_learns_secret_roles() {
+    let mut network = Network::new();
+    assert!(network.you().slot.is_some(), "khách phải có chỗ");
+    assert_eq!(network.you().role, None, "chưa bắt đầu thì chưa có vai");
+    assert_eq!(network.client.round().stage, Stage::Lobby);
+
+    network.host.world().write_message(Order::Ready);
+    network.run(0.5);
+    let you = network.you();
+    assert_eq!(network.client.round().stage, Stage::Playing);
+    let guest = network.guest();
+    assert_eq!(you.role, Some(network.host.get::<Role>(guest)));
+    assert_eq!(you.pack.is_empty(), you.role != Some(Role::Wolf));
+    assert!(network.client.round().roles.iter().all(Option::is_none));
+    let leaked = network
+        .client
+        .world()
+        .query::<&Role>()
+        .iter(network.client.app.world())
+        .count();
+    assert_eq!(leaked, 0, "vai của người khác không được tới máy khách");
+
+    // Phím của khách di chuyển nhân vật trên máy chủ, và hình trên máy khách đi theo.
+    network.host.place(guest, Vec2::new(6.0, 6.0));
+    network.client.look(Vec2::new(0.0, 1.0));
+    network.client.press(KeyCode::KeyW);
+    network.run(1.0);
+    let moved = network.host.at(guest);
+    assert!(moved.y > 9.0, "khách không đi được: {moved}");
+    let seen = network
+        .client
+        .world()
+        .query::<(&Avatar, &Transform)>()
+        .iter(network.client.app.world())
+        .find(|(avatar, _)| Some(avatar.0) == you.slot)
+        .unwrap()
+        .1
+        .translation
+        .xz();
+    assert!(
+        seen.distance(moved) < 0.8,
+        "lệch hình: {seen} so với {moved}"
+    );
+}
+
+#[test]
+fn guest_leaving_is_replaced_by_a_bot() {
+    let mut network = Network::new();
+    network.host.world().write_message(Order::Ready);
+    network.run(0.5);
+    let guest = network.guest();
+    let Network { host, client } = &mut network;
+    host.app.disconnect_client(&mut client.app);
+    host.run(0.5);
+    assert!(host.app.world().get::<Bot>(guest).is_some());
+    assert_eq!(host.round().humans, 1);
+    assert_eq!(host.round().stage, Stage::Playing);
+}
+
+#[test]
+fn garbage_input_from_the_network_is_ignored() {
+    let mut game = Game::solo(Role::Villager);
+    game.freeze_bots();
+    let me = game.me();
+    game.place(me, Vec2::new(8.0, 8.0));
+    for direction in [Vec2::splat(f32::NAN), Vec2::splat(f32::INFINITY)] {
+        game.world().write_message(Input {
+            direction,
+            ..default()
+        });
+        game.order(Order::Strike(f32::NAN));
+        game.order(Order::Vote(200));
+        game.order(Order::Haunt(200));
+    }
+    game.run(0.5);
+    assert!(game.at(me).distance(Vec2::new(8.0, 8.0)) < 1.0);
+}

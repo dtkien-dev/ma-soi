@@ -1,0 +1,204 @@
+//! Phím, chuột và camera góc nhìn thứ 3 của người ngồi trước máy này.
+
+use avian3d::prelude::*;
+use bevy::{
+    input::mouse::AccumulatedMouseMotion,
+    prelude::*,
+    window::{CursorGrabMode, CursorOptions},
+};
+
+use crate::{
+    avatar::{Avatar, Layer},
+    net::{Input, Mode, Order, Server, You},
+    round::SLOTS,
+};
+
+const MOUSE_SENSITIVITY: f32 = 0.003;
+const CAMERA_DISTANCE: f32 = 5.0;
+const CAMERA_RADIUS: f32 = 0.2;
+/// Camera gần hơn mức này thì ẩn nhân vật, nếu không sẽ nhìn từ bên trong đầu.
+const HIDE_PLAYER_DISTANCE: f32 = 1.0;
+/// Điểm camera nhìn vào, tính từ tâm nhân vật.
+const HEAD: Vec3 = Vec3::new(0.0, 0.7, 0.0);
+
+const DIGITS: [KeyCode; SLOTS as usize] = [
+    KeyCode::Digit1,
+    KeyCode::Digit2,
+    KeyCode::Digit3,
+    KeyCode::Digit4,
+    KeyCode::Digit5,
+    KeyCode::Digit6,
+    KeyCode::Digit7,
+    KeyCode::Digit8,
+];
+
+#[derive(Component)]
+pub struct OrbitCamera {
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// Người mà camera đang theo: chính mình, hoặc ai đó còn sống khi đã chết.
+#[derive(Resource, Default)]
+pub struct Watching(pub u8);
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Watching>()
+        .add_systems(Startup, setup)
+        .add_systems(
+            Update,
+            (act, grab_mouse, turn_camera, watch)
+                .chain()
+                .before(Server::Think)
+                .run_if(|mode: Res<Mode>| *mode != Mode::Menu),
+        )
+        .add_systems(PostUpdate, follow.before(TransformSystems::Propagate));
+}
+
+fn setup(mut commands: Commands) {
+    commands.spawn((
+        Camera3d::default(),
+        SpatialListener::new(0.3),
+        // Góc nhìn toàn cảnh ngôi làng phía sau menu.
+        Transform::from_xyz(-26.0, 16.0, 30.0).looking_at(Vec3::ZERO, Vec3::Y),
+        OrbitCamera {
+            yaw: 0.0,
+            pitch: -0.3,
+        },
+    ));
+}
+
+fn grab_mouse(
+    mut cursor: Single<&mut CursorOptions>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+) {
+    if mouse.just_pressed(MouseButton::Left) {
+        cursor.visible = false;
+        cursor.grab_mode = CursorGrabMode::Locked;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+    }
+}
+
+fn turn_camera(
+    cursor: Single<&CursorOptions>,
+    motion: Res<AccumulatedMouseMotion>,
+    mut camera: Single<&mut OrbitCamera>,
+) {
+    if cursor.grab_mode == CursorGrabMode::None {
+        return;
+    }
+    camera.yaw -= motion.delta.x * MOUSE_SENSITIVITY;
+    camera.pitch = (camera.pitch - motion.delta.y * MOUSE_SENSITIVITY).clamp(-1.3, 0.6);
+}
+
+// Chạy trước grab_mouse, để cú bấm dùng để khóa chuột không thành đòn đánh.
+fn act(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    cursor: Single<&CursorOptions>,
+    camera: Single<&OrbitCamera>,
+    you: Res<You>,
+    watching: Res<Watching>,
+    mut inputs: MessageWriter<Input>,
+    mut orders: MessageWriter<Order>,
+) {
+    let axis =
+        |positive, negative| f32::from(keys.pressed(positive)) - f32::from(keys.pressed(negative));
+    let steer = Vec3::new(
+        axis(KeyCode::KeyD, KeyCode::KeyA),
+        0.0,
+        axis(KeyCode::KeyS, KeyCode::KeyW),
+    );
+    inputs.write(Input {
+        direction: (Quat::from_rotation_y(camera.yaw) * steer.normalize_or_zero()).xz(),
+        run: keys.pressed(KeyCode::ShiftLeft),
+        jump: keys.pressed(KeyCode::Space),
+    });
+
+    if mouse.just_pressed(MouseButton::Left)
+        && cursor.grab_mode != CursorGrabMode::None
+        && you.slot.is_some()
+    {
+        orders.write(Order::Strike(camera.yaw));
+    }
+    if keys.just_pressed(KeyCode::KeyQ) {
+        orders.write(if you.slot.is_some() {
+            Order::Skill(camera.yaw)
+        } else {
+            Order::Haunt(watching.0)
+        });
+    }
+    if keys.just_pressed(KeyCode::KeyE) {
+        orders.write(Order::Tool(camera.yaw));
+    }
+    if keys.just_pressed(KeyCode::KeyR) {
+        orders.write(Order::Poison(camera.yaw));
+    }
+    if keys.just_pressed(KeyCode::Enter) {
+        orders.write(Order::Ready);
+    }
+    for (slot, key) in DIGITS.into_iter().enumerate() {
+        if keys.just_pressed(key) {
+            orders.write(Order::Vote(slot as u8));
+        }
+    }
+}
+
+/// Theo chính mình; đã chết thì theo người còn sống, bấm chuột để đổi người.
+fn watch(
+    you: Res<You>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    avatars: Query<&Avatar>,
+    mut watching: ResMut<Watching>,
+) {
+    if let Some(slot) = you.slot {
+        watching.0 = slot;
+        return;
+    }
+    let alive = |slot: u8| avatars.iter().any(|avatar| avatar.0 == slot);
+    if mouse.just_pressed(MouseButton::Left) || !alive(watching.0) {
+        let next = (1..=SLOTS)
+            .map(|step| (watching.0 + step) % SLOTS)
+            .find(|&slot| alive(slot));
+        watching.0 = next.unwrap_or(watching.0);
+    }
+}
+
+fn follow(
+    physics: SpatialQuery,
+    watching: Res<Watching>,
+    mut avatars: Query<(&Avatar, &Transform, &mut Visibility)>,
+    mut camera: Single<(&OrbitCamera, &mut Transform), Without<Avatar>>,
+) {
+    let (orbit, transform) = &mut *camera;
+    for (avatar, body, mut visibility) in &mut avatars {
+        if avatar.0 != watching.0 {
+            visibility.set_if_neq(Visibility::Inherited);
+            continue;
+        }
+        let rotation = Quat::from_euler(EulerRot::YXZ, orbit.yaw, orbit.pitch, 0.0);
+        let head = body.translation + HEAD;
+        let back = Dir3::new_unchecked((rotation * Vec3::Z).normalize());
+        // Kéo camera lại gần khi có tường chắn phía sau.
+        let distance = physics
+            .cast_shape(
+                &Collider::sphere(CAMERA_RADIUS),
+                head,
+                Quat::IDENTITY,
+                back,
+                &ShapeCastConfig::from_max_distance(CAMERA_DISTANCE),
+                &SpatialQueryFilter::from_mask([Layer::World, Layer::Door]),
+            )
+            .map_or(CAMERA_DISTANCE, |hit| hit.distance);
+        visibility.set_if_neq(if distance < HIDE_PLAYER_DISTANCE {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+        **transform = Transform::from_translation(head + back * distance).with_rotation(rotation);
+    }
+}

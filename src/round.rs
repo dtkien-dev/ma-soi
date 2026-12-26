@@ -1,0 +1,728 @@
+//! Ván chơi: chia vai, họp làng, truy nã, thắng thua và chỗ ngồi của người chơi.
+
+use std::hash::{BuildHasher, Hasher, RandomState};
+
+use bevy::{platform::collections::HashMap, prelude::*};
+use bevy_replicon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    avatar::{Avatar, Blood, ControlsConfig, Corpse, Pose, body, name},
+    bots::{Bot, stroll_point},
+    clock::{Clock, Phase},
+    combat::{Attack, Intent, LastShot, MAX_HEALTH, Status},
+    net::{Mode, News, Order, Server, You},
+    sound::{Noise, Sound},
+    village::{DOOR_HEALTH, Door, HOUSES},
+};
+
+pub const SLOTS: u8 = 8;
+const WOLVES: usize = 2;
+/// Cả bầy chỉ ăn được từng này người mỗi đêm.
+const KILLS_PER_NIGHT: u32 = 1;
+/// Hoàng hôn 90 giây: họp làng, truy nã, rồi còn lại để về nhà.
+pub const VOTE_TIME: f32 = 30.0;
+pub const HUNT_END: f32 = 65.0;
+const VOTES_NEEDED: usize = 3;
+/// Người bị truy nã được thêm máu để còn cơ hội chạy.
+const WANTED_HEALTH: u8 = 9;
+const OVER_TIME: f32 = 15.0;
+
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Wolf,
+    Villager,
+    Knight,
+    Seer,
+    Guard,
+    Witch,
+    Hunter,
+}
+
+impl Role {
+    const SPECIAL: [Role; 5] = [
+        Role::Knight,
+        Role::Seer,
+        Role::Guard,
+        Role::Witch,
+        Role::Hunter,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Role::Wolf => "Ma sói",
+            Role::Villager => "Dân làng",
+            Role::Knight => "Kỵ sĩ",
+            Role::Seer => "Tiên tri",
+            Role::Guard => "Bảo vệ",
+            Role::Witch => "Phù thủy",
+            Role::Hunter => "Thợ săn",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub enum Stage {
+    /// Chờ chủ phòng bắt đầu.
+    #[default]
+    Lobby,
+    Playing,
+    Over {
+        village_won: bool,
+    },
+}
+
+/// Trạng thái ván mà ai cũng được biết. Chỉ có một, server tạo ra.
+#[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Round {
+    pub clock: f32,
+    pub stage: Stage,
+    pub humans: u8,
+    pub ready: u8,
+    pub doors: [u8; HOUSES],
+    pub votes: [Option<u8>; SLOTS as usize],
+    pub wanted: Option<u8>,
+    /// Vai đã lộ: người chết, hoặc tất cả khi hết ván.
+    pub roles: [Option<Role>; SLOTS as usize],
+}
+
+/// Nhân vật do người thật điều khiển.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct Human(pub ClientId);
+
+/// Sổ tay của server, không gửi cho ai.
+#[derive(Resource, Default)]
+pub struct Table {
+    pub seats: Vec<ClientId>,
+    /// Số người bầy sói đã cắn chết đêm nay.
+    pub kills: u32,
+    ready: Vec<ClientId>,
+    over_left: f32,
+    phase: Option<Phase>,
+    /// Người mà bot nghi ngờ hôm nay.
+    suspect: Option<u8>,
+    told: HashMap<ClientId, You>,
+}
+
+impl Table {
+    pub fn sated(&self) -> bool {
+        self.kills >= KILLS_PER_NIGHT
+    }
+}
+
+/// Vai người chơi chọn khi chơi một mình.
+#[derive(Resource, Default)]
+pub struct Wish(pub Option<Role>);
+
+#[derive(Event)]
+pub struct Revive {
+    pub corpse: Entity,
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Table>()
+        .init_resource::<Wish>()
+        .add_systems(
+            Update,
+            open_table
+                .in_set(Server::Think)
+                .run_if(not(any_with_component::<Round>)),
+        )
+        .add_systems(
+            Update,
+            (
+                hear_orders,
+                run_stage,
+                change_phase,
+                bots_vote,
+                judge,
+                publish,
+                inform,
+            )
+                .chain()
+                .in_set(Server::Judge),
+        )
+        .add_observer(revive)
+        .add_observer(sit_down)
+        .add_observer(stand_up);
+}
+
+pub fn tell(client: ClientId, text: String) -> ToClients<News> {
+    ToClients {
+        targets: SendTargets::Single(client),
+        message: News(text),
+    }
+}
+
+pub fn tell_all(text: String) -> ToClients<News> {
+    ToClients {
+        targets: SendTargets::All,
+        message: News(text),
+    }
+}
+
+/// Số ngẫu nhiên trong [0, 1), lấy từ hạt giống ngẫu nhiên của thư viện chuẩn.
+pub fn random() -> f32 {
+    (RandomState::new().build_hasher().finish() >> 40) as f32 / (1 << 24) as f32
+}
+
+fn shuffle<T>(items: &mut [T]) {
+    for i in (1..items.len()).rev() {
+        items.swap(i, (random() * (i + 1) as f32) as usize);
+    }
+}
+
+/// Một phần tử ngẫu nhiên.
+fn pick<T>(items: impl Iterator<Item = T>) -> Option<T> {
+    let mut items: Vec<T> = items.collect();
+    shuffle(&mut items);
+    items.into_iter().next()
+}
+
+fn open_table(mut commands: Commands, mut table: ResMut<Table>) {
+    table.seats.insert(0, ClientId::Server);
+    commands.spawn((Replicated, Round::default()));
+}
+
+/// Vai của từng ghế. `humans[i]` là ghế của người thật thứ i.
+fn deal(humans: &[u8], wish: Option<Role>) -> [Role; SLOTS as usize] {
+    let mut roles = [Role::Villager; SLOTS as usize];
+    let mut slots: Vec<u8> = (0..SLOTS).collect();
+    shuffle(&mut slots);
+    if let (Some(wish), Some(&me)) = (wish, humans.first()) {
+        // Người chơi đứng đầu hàng nếu muốn làm sói, cuối hàng nếu không.
+        slots.retain(|slot| *slot != me);
+        slots.insert(if wish == Role::Wolf { 0 } else { slots.len() }, me);
+    }
+    for slot in &slots[..WOLVES] {
+        roles[*slot as usize] = Role::Wolf;
+    }
+    let mut specials = Role::SPECIAL.to_vec();
+    shuffle(&mut specials);
+    for &human in humans {
+        if roles[human as usize] == Role::Villager {
+            roles[human as usize] = wish.or(specials.pop()).unwrap_or(Role::Villager);
+        }
+    }
+    roles
+}
+
+fn spawn_avatar(
+    commands: &mut Commands,
+    configs: &mut Assets<ControlsConfig>,
+    slot: u8,
+    role: Role,
+    human: Option<Human>,
+    at: Vec2,
+) {
+    let mut avatar = commands.spawn((
+        Replicated,
+        Avatar(slot),
+        role,
+        Status::new(role),
+        Intent::default(),
+        Attack::default(),
+        Transform::from_xyz(at.x, 1.0, at.y),
+        body(configs, role == Role::Wolf),
+    ));
+    match human {
+        Some(human) => avatar.insert(human),
+        None => avatar.insert(Bot::new(slot)),
+    };
+}
+
+fn hear_orders(
+    mut orders: MessageReader<FromClient<Order>>,
+    clock: Res<Clock>,
+    mut round: Single<&mut Round>,
+    mut table: ResMut<Table>,
+    avatars: Query<(&Avatar, &Transform, Option<&Human>)>,
+    mut news: MessageWriter<ToClients<News>>,
+    mut noises: MessageWriter<ToClients<Sound>>,
+) {
+    let table = &mut *table;
+    for FromClient { client_id, message } in orders.read() {
+        let me = avatars
+            .iter()
+            .find(|(_, _, human)| human.is_some_and(|human| human.0 == *client_id))
+            .map(|(avatar, ..)| avatar.0);
+        match (*message, me) {
+            (Order::Vote(target), Some(me)) => {
+                if round.stage != Stage::Playing
+                    || !avatars.iter().any(|(avatar, ..)| avatar.0 == target)
+                {
+                    continue;
+                }
+                if clock.phase() == Phase::Dusk && clock.elapsed() < VOTE_TIME {
+                    round.votes[me as usize] = Some(target);
+                } else if clock.phase() != Phase::Night && me != target {
+                    news.write(tell_all(format!(
+                        "{}: \"Tôi nghi {} là sói!\"",
+                        name(me),
+                        name(target)
+                    )));
+                }
+            }
+            (Order::Haunt(target), None) => {
+                if let Some((_, body, _)) = avatars.iter().find(|(avatar, ..)| avatar.0 == target) {
+                    noises.write(Noise::Ghost.at(body.translation));
+                }
+            }
+            (Order::Ready, _) if !table.ready.contains(client_id) => table.ready.push(*client_id),
+            _ => {}
+        }
+    }
+}
+
+fn run_stage(
+    time: Res<Time>,
+    mode: Res<Mode>,
+    wish: Res<Wish>,
+    mut clock: ResMut<Clock>,
+    mut round: Single<&mut Round>,
+    mut table: ResMut<Table>,
+    mut configs: ResMut<Assets<ControlsConfig>>,
+    avatars: Query<(&Avatar, &Role, Option<&Human>)>,
+    leftovers: Query<Entity, Or<(With<Avatar>, With<Corpse>, With<Blood>)>>,
+    mut doors: Query<&mut Door>,
+    mut news: MessageWriter<ToClients<News>>,
+    mut noises: MessageWriter<ToClients<Sound>>,
+    mut commands: Commands,
+) {
+    let mut set_up = |table: &mut Table, roles: Option<[Role; SLOTS as usize]>, slots: &[u8]| {
+        for entity in &leftovers {
+            commands.entity(entity).despawn();
+        }
+        for mut door in &mut doors {
+            door.health = DOOR_HEALTH;
+        }
+        table.ready.clear();
+        table.kills = 0;
+        table.phase = None;
+        table.suspect = None;
+        for slot in 0..SLOTS {
+            let human = slots
+                .iter()
+                .position(|&taken| taken == slot)
+                .map(|seat| Human(table.seats[seat]));
+            let role = roles.map_or(Role::Villager, |roles| roles[slot as usize]);
+            let at = stroll_point(slot, 0);
+            spawn_avatar(&mut commands, &mut configs, slot, role, human, at);
+        }
+    };
+    let mut slots: Vec<u8> = (0..SLOTS).collect();
+    shuffle(&mut slots);
+    slots.truncate(table.seats.len());
+
+    match round.stage {
+        Stage::Lobby => {
+            let start = *mode == Mode::Solo || table.ready.contains(&ClientId::Server);
+            if start {
+                let wish = wish.0.filter(|_| *mode == Mode::Solo);
+                set_up(&mut table, Some(deal(&slots, wish)), &slots);
+                clock.0 = 0.0;
+                **round = Round {
+                    stage: Stage::Playing,
+                    ..default()
+                };
+                news.write(tell_all("Ván mới bắt đầu. Trong làng có 2 ma sói!".into()));
+            } else if avatars.is_empty() {
+                clock.0 = 0.0;
+                **round = Round::default();
+                set_up(&mut table, None, &slots);
+            }
+        }
+        Stage::Playing => {
+            let wolves = avatars
+                .iter()
+                .filter(|(_, role, _)| **role == Role::Wolf)
+                .count();
+            let others = avatars.iter().count() - wolves;
+            if wolves == 0 || wolves >= others {
+                for (avatar, role, _) in &avatars {
+                    round.roles[avatar.0 as usize] = Some(*role);
+                }
+                round.wanted = None;
+                round.stage = Stage::Over {
+                    village_won: wolves == 0,
+                };
+                table.over_left = OVER_TIME;
+                table.ready.clear();
+                noises.write(if wolves == 0 { Noise::Win } else { Noise::Howl }.everywhere());
+                return;
+            }
+            // Mọi người thật còn sống đều bấm sẵn sàng thì bỏ qua phần còn lại của ngày.
+            let waiting = avatars
+                .iter()
+                .filter_map(|(.., human)| human)
+                .filter(|human| !table.ready.contains(&human.0))
+                .count();
+            if clock.phase() == Phase::Day && waiting == 0 && !table.ready.is_empty() {
+                clock.hurry(0.0);
+            }
+        }
+        Stage::Over { .. } => {
+            table.over_left -= time.delta_secs();
+            if table.over_left <= 0.0 || table.ready.contains(&ClientId::Server) {
+                table.ready.clear();
+                for entity in &leftovers {
+                    commands.entity(entity).despawn();
+                }
+                clock.0 = 0.0;
+                **round = Round::default();
+            }
+        }
+    }
+}
+
+fn change_phase(
+    mut clock: ResMut<Clock>,
+    mut round: Single<&mut Round>,
+    mut table: ResMut<Table>,
+    mut avatars: Query<(&Avatar, &Role, &mut Status)>,
+    blood: Query<Entity, With<Blood>>,
+    mut doors: Query<&mut Door>,
+    mut news: MessageWriter<ToClients<News>>,
+    mut noises: MessageWriter<ToClients<Sound>>,
+    mut commands: Commands,
+) {
+    if round.stage != Stage::Playing {
+        return;
+    }
+    let phase = clock.phase();
+    // Sói no thì đêm kết thúc sớm, chừa vài giây để chuồn khỏi hiện trường.
+    if phase == Phase::Night && table.sated() {
+        clock.hurry(12.0);
+    }
+    if table.phase.replace(phase) == Some(phase) {
+        return;
+    }
+    match phase {
+        Phase::Day => {
+            table.ready.clear();
+            for (_, role, mut status) in &mut avatars {
+                // Mỗi loại bình của Phù thủy chỉ dùng được một lần cả ván.
+                status.skill_ready |= *role != Role::Witch;
+                status.tool_ready = true;
+            }
+        }
+        Phase::Dusk => {
+            for mark in &blood {
+                commands.entity(mark).despawn();
+            }
+            round.votes = default();
+            table.kills = 0;
+            noises.write(Noise::Bell.everywhere());
+            news.write(tell_all("Họp làng! Bấm số 1-8 để bỏ phiếu.".into()));
+            // Bot có lúc đoán đúng, có lúc đổ oan; ngày sau tinh hơn ngày trước.
+            let right = random() < 0.35 + 0.1 * clock.day().min(4) as f32;
+            table.suspect = pick(
+                avatars
+                    .iter()
+                    .filter(|(_, role, _)| (**role == Role::Wolf) == right)
+                    .map(|(avatar, ..)| avatar.0),
+            );
+        }
+        Phase::Night => {
+            noises.write(Noise::Howl.everywhere());
+            for (_, role, mut status) in &mut avatars {
+                status.shield |= *role == Role::Knight;
+                status.tool_ready = true;
+            }
+        }
+        Phase::Dawn => {
+            noises.write(Noise::Rooster.everywhere());
+            for (_, _, mut status) in &mut avatars {
+                status.shield = false;
+            }
+            for mut door in &mut doors {
+                door.health = DOOR_HEALTH;
+            }
+            if table.kills == 0 {
+                news.write(tell_all("Đêm qua sói không cắn được ai.".into()));
+            }
+        }
+    }
+}
+
+fn bots_vote(
+    clock: Res<Clock>,
+    mut round: Single<&mut Round>,
+    table: Res<Table>,
+    avatars: Query<(&Avatar, &Role, Option<&Bot>)>,
+) {
+    if round.stage != Stage::Playing || clock.phase() != Phase::Dusk || clock.elapsed() >= VOTE_TIME
+    {
+        return;
+    }
+    // Phiếu của người thật thuyết phục được bot.
+    let human_choice = avatars
+        .iter()
+        .filter(|(.., bot)| bot.is_none())
+        .filter_map(|(avatar, ..)| round.votes[avatar.0 as usize])
+        .next();
+    for (avatar, role, bot) in &avatars {
+        let Some(bot) = bot else { continue };
+        let me = avatar.0;
+        if round.votes[me as usize].is_some() || clock.elapsed() < bot.vote_at {
+            continue;
+        }
+        let packmate = |slot: u8| {
+            avatars
+                .iter()
+                .any(|(avatar, role, _)| avatar.0 == slot && *role == Role::Wolf)
+        };
+        let allowed = |slot: &u8| *slot != me && !(*role == Role::Wolf && packmate(*slot));
+        let choice = human_choice
+            .filter(|_| random() < 0.6)
+            .or(table.suspect.filter(|_| random() < 0.7))
+            .filter(allowed)
+            .or_else(|| pick(avatars.iter().map(|(avatar, ..)| avatar.0).filter(allowed)));
+        round.votes[me as usize] = choice;
+    }
+}
+
+/// Người nhiều phiếu nhất, nếu đủ phiếu và không hòa.
+fn verdict(votes: &[Option<u8>]) -> Option<u8> {
+    let mut counts = [0; SLOTS as usize];
+    for vote in votes.iter().flatten() {
+        counts[*vote as usize] += 1;
+    }
+    let most = *counts.iter().max()?;
+    let mut leaders = (0..SLOTS).filter(|slot| counts[*slot as usize] == most);
+    let first = leaders.next()?;
+    (most >= VOTES_NEEDED && leaders.next().is_none()).then_some(first)
+}
+
+fn judge(
+    clock: Res<Clock>,
+    mut round: Single<&mut Round>,
+    mut decided: Local<Option<u32>>,
+    mut avatars: Query<(&Avatar, &mut Status)>,
+    mut news: MessageWriter<ToClients<News>>,
+    mut noises: MessageWriter<ToClients<Sound>>,
+) {
+    if round.stage != Stage::Playing {
+        *decided = None;
+        return;
+    }
+    let hunting = clock.phase() == Phase::Dusk && clock.elapsed() < HUNT_END;
+    if let Some(wanted) = round.wanted {
+        let target = avatars.iter_mut().find(|(avatar, _)| avatar.0 == wanted);
+        if let (Some((_, mut status)), false) = (target, hunting) {
+            status.health = status.health.min(MAX_HEALTH);
+            news.write(tell_all(format!(
+                "{} thoát được, làng tha cho.",
+                name(wanted)
+            )));
+            round.wanted = None;
+        } else if !avatars.iter().any(|(avatar, _)| avatar.0 == wanted) {
+            round.wanted = None;
+        }
+    }
+    if hunting && clock.elapsed() >= VOTE_TIME && *decided != Some(clock.day()) {
+        *decided = Some(clock.day());
+        round.wanted = verdict(&round.votes);
+        match round.wanted {
+            Some(wanted) => {
+                for (avatar, mut status) in &mut avatars {
+                    if avatar.0 == wanted {
+                        status.health = WANTED_HEALTH;
+                    }
+                }
+                noises.write(Noise::Horn.everywhere());
+                news.write(tell_all(format!(
+                    "TRUY NÃ {}! Cả làng được đánh.",
+                    name(wanted)
+                )));
+            }
+            None => {
+                news.write(tell_all("Làng không thống nhất được, về nhà thôi.".into()));
+            }
+        }
+    }
+}
+
+fn publish(
+    clock: Res<Clock>,
+    table: Res<Table>,
+    doors: Query<&Door>,
+    mut round: Single<&mut Round>,
+) {
+    let mut now = Round::clone(&round);
+    now.clock = clock.0;
+    now.humans = table.seats.len() as u8;
+    now.ready = table.ready.len() as u8;
+    for door in &doors {
+        now.doors[door.house] = door.health;
+    }
+    round.set_if_neq(now);
+}
+
+/// Gửi riêng cho từng người vai và tình trạng của chính họ, chỉ khi có thay đổi.
+fn inform(
+    round: Single<&Round>,
+    mut table: ResMut<Table>,
+    avatars: Query<(
+        &Avatar,
+        &Role,
+        &Status,
+        &Attack,
+        Option<&Human>,
+        Has<LastShot>,
+    )>,
+    mut messages: MessageWriter<ToClients<You>>,
+) {
+    let pack: Vec<u8> = avatars
+        .iter()
+        .filter(|(_, role, ..)| **role == Role::Wolf)
+        .map(|(avatar, ..)| avatar.0)
+        .collect();
+    let table = &mut *table;
+    for client in &table.seats {
+        let mine = avatars
+            .iter()
+            .find(|(.., human, _)| human.is_some_and(|human| human.0 == *client));
+        let you = mine.map_or(
+            You::default(),
+            |(avatar, role, status, attack, _, last_shot)| {
+                let playing = round.stage != Stage::Lobby;
+                You {
+                    slot: Some(avatar.0),
+                    role: playing.then_some(*role),
+                    pack: if playing && *role == Role::Wolf {
+                        pack.clone()
+                    } else {
+                        default()
+                    },
+                    health: status.health,
+                    shield: status.shield && *role == Role::Knight,
+                    stunned: matches!(attack, Attack::Recovering(_)),
+                    skill_ready: status.skill_ready,
+                    tool_ready: status.tool_ready,
+                    poison_ready: status.poison_ready,
+                    last_shot,
+                }
+            },
+        );
+        if table.told.get(client) != Some(&you) {
+            table.told.insert(*client, you.clone());
+            messages.write(ToClients {
+                targets: SendTargets::Single(*client),
+                message: you,
+            });
+        }
+    }
+}
+
+fn revive(
+    revive: On<Revive>,
+    corpses: Query<(&Corpse, &Role, &Pose, Option<&Human>)>,
+    table: Res<Table>,
+    mut round: Single<&mut Round>,
+    mut configs: ResMut<Assets<ControlsConfig>>,
+    mut news: MessageWriter<ToClients<News>>,
+    mut noises: MessageWriter<ToClients<Sound>>,
+    mut commands: Commands,
+) {
+    let Ok((corpse, role, pose, human)) = corpses.get(revive.corpse) else {
+        return;
+    };
+    let human = human
+        .copied()
+        .filter(|human| table.seats.contains(&human.0));
+    commands.entity(revive.corpse).try_despawn();
+    round.roles[corpse.0 as usize] = None;
+    spawn_avatar(
+        &mut commands,
+        &mut configs,
+        corpse.0,
+        *role,
+        human,
+        pose.at.xz(),
+    );
+    noises.write(Noise::Bell.at(pose.at));
+    news.write(tell_all(format!(
+        "Phù thủy đã cứu sống {}!",
+        name(corpse.0)
+    )));
+}
+
+/// Người mới vào thay chỗ một bot còn sống; hết chỗ thì xem tới ván sau.
+fn sit_down(
+    joined: On<Add<AuthorizedClient>>,
+    mode: Res<Mode>,
+    mut table: ResMut<Table>,
+    bots: Query<(Entity, &Avatar), With<Bot>>,
+    mut news: MessageWriter<ToClients<News>>,
+    mut commands: Commands,
+) {
+    if *mode != Mode::Host {
+        return;
+    }
+    let client = ClientId::Client(joined.entity);
+    table.seats.push(client);
+    news.write(tell_all("Một người chơi vừa vào phòng.".into()));
+    if let Some((bot, _)) = bots.iter().next() {
+        commands
+            .entity(bot)
+            .remove::<Bot>()
+            .insert((Human(client), Intent::default()));
+    }
+}
+
+/// Người rời đi được bot thay, nên ván vẫn tiếp tục.
+fn stand_up(
+    left: On<Remove<ConnectedClient>>,
+    mut table: ResMut<Table>,
+    humans: Query<(Entity, &Human, Option<&Avatar>)>,
+    mut news: MessageWriter<ToClients<News>>,
+    mut commands: Commands,
+) {
+    let client = ClientId::Client(left.entity);
+    if !table.seats.contains(&client) {
+        return;
+    }
+    table.seats.retain(|seat| *seat != client);
+    table.ready.retain(|seat| *seat != client);
+    table.told.remove(&client);
+    news.write(tell_all("Một người chơi đã rời phòng.".into()));
+    for (entity, human, avatar) in &humans {
+        if human.0 == client {
+            let mut entity = commands.entity(entity);
+            entity.remove::<Human>();
+            if let Some(avatar) = avatar {
+                entity.insert((Bot::new(avatar.0), Intent::default()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_deal_has_two_wolves_and_honours_the_wish() {
+        for _ in 0..200 {
+            let roles = deal(&[2, 5, 7], None);
+            let wolves = roles.iter().filter(|role| **role == Role::Wolf).count();
+            assert_eq!(wolves, WOLVES);
+            for role in Role::SPECIAL {
+                assert!(roles.iter().filter(|dealt| **dealt == role).count() <= 1);
+            }
+            for wish in [Role::Wolf, Role::Witch, Role::Villager] {
+                assert_eq!(deal(&[3], Some(wish))[3], wish);
+            }
+        }
+    }
+
+    #[test]
+    fn verdict_needs_three_votes_and_no_tie() {
+        let votes = |list: &[u8]| list.iter().map(|v| Some(*v)).collect::<Vec<_>>();
+        assert_eq!(verdict(&votes(&[1, 1, 1, 2])), Some(1));
+        assert_eq!(verdict(&votes(&[1, 1, 2])), None);
+        assert_eq!(verdict(&votes(&[1, 1, 1, 2, 2, 2])), None);
+        assert_eq!(verdict(&[None, None]), None);
+    }
+}
