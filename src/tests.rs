@@ -95,7 +95,8 @@ impl Game {
 
     fn wait_for_models(&mut self) {
         let started = Instant::now();
-        while self.world().resource::<Assets<Gltf>>().len() < 3 {
+        // Ba mô hình nhân vật và một file cây cỏ.
+        while self.world().resource::<Assets<Gltf>>().len() < 4 {
             assert!(started.elapsed().as_secs() < 60, "không nạp được mô hình");
             self.app.update();
         }

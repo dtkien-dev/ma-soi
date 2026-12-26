@@ -1,4 +1,4 @@
-All third-party material in villager.glb, villager_f.glb and wolf.glb is CC0 1.0 Universal
+All third-party material in villager.glb, villager_f.glb, wolf.glb and nature.glb is CC0 1.0 Universal
 (public domain dedication): https://creativecommons.org/publicdomain/zero/1.0/
 Attribution is not required. Author of every source: Quaternius (https://quaternius.com)
 
@@ -16,5 +16,19 @@ wolf.glb
     https://poly.pizza/m/P1gU3Qkr9r
   License checked on the model page (CC0 1.0); the GLB itself carries no license file.
 
+nature.glb
+  - Stylized Nature MegaKit [Standard, free] (trees, bush, rocks, grass, stone path, textures)
+    https://quaternius.itch.io/stylized-nature-megakit
+  - The "Ground" grass texture was generated for this game by a script; no third-party source.
+  License checked in the license text file inside the downloaded pack.
+
 Changes: parts combined, polygons reduced, textures resized and recoloured, clips retargeted
 and trimmed, wolf rescaled to half size.
+In nature.glb: leaf cards thinned out, vertex colours replaced, stones flattened, textures recoloured.
+
+fonts/AlegreyaSans-Medium.ttf, fonts/GrenzeGotisch.ttf
+  - Alegreya Sans, by The Alegreya Sans Project Authors
+    https://github.com/huertatipografica/Alegreya-Sans
+  - Grenze Gotisch, by The Grenze Gotisch Project Authors
+    https://github.com/Omnibus-Type/Grenze-Gotisch
+  Not CC0: SIL Open Font License 1.1, unmodified files, full text in fonts/OFL.txt.

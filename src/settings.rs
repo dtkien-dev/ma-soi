@@ -20,7 +20,7 @@ use bevy::{
 };
 
 use crate::{
-    clock::font,
+    clock::{font, title},
     hud::{Menu, button},
 };
 
@@ -213,7 +213,7 @@ fn show_panel(
             GlobalZIndex(1),
         ))
         .with_children(|panel| {
-            panel.spawn((Text::new("CÀI ĐẶT"), font(48.0)));
+            panel.spawn((Text::new("Cài đặt"), title(56.0)));
             for item in [
                 Item::Quality,
                 Item::FrameLimit,

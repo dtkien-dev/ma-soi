@@ -1,9 +1,9 @@
-//! Ngôi làng bằng khối hộp: giếng ở giữa, nhà xếp vòng tròn, rừng bao quanh.
+//! Ngôi làng: giếng ở giữa, nhà xếp vòng tròn, rừng bao quanh. Hình của cây cỏ ở `nature.rs`.
 
 use std::f32::consts::TAU;
 
 use avian3d::prelude::*;
-use bevy::prelude::*;
+use bevy::{mesh::VertexAttributeValues, prelude::*};
 use bevy_replicon::prelude::*;
 
 use crate::{
@@ -13,11 +13,13 @@ use crate::{
 };
 
 pub const HOUSES: usize = 8;
-const HOUSE_RING: f32 = 20.0;
+pub const HOUSE_RING: f32 = 20.0;
 pub const DOOR_HEALTH: u8 = 3;
-const TREES: u32 = 90;
+pub const TREES: u32 = 90;
 /// Nửa cạnh của khu vực chơi, chặn bằng tường vô hình.
 const HALF_SIZE: f32 = 60.0;
+/// Rộng hơn tầm sương để không thấy mép đất.
+pub const GROUND_SIZE: f32 = 600.0;
 
 #[derive(Component)]
 pub struct Door {
@@ -28,6 +30,9 @@ pub struct Door {
 
 #[derive(Component)]
 struct Torch;
+/// Mặt đất, màu trơn cho tới khi texture nạp xong.
+#[derive(Component)]
+pub struct Ground;
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, setup).add_systems(
@@ -58,6 +63,13 @@ pub fn from_house(house: usize, local: Vec2) -> Vec2 {
     house_transform(house)
         .transform_point(Vec3::new(local.x, 0.0, local.y))
         .xz()
+}
+
+/// Gốc cây thứ `i`; góc vàng rải cây đều mà không cần số ngẫu nhiên.
+pub fn tree_spot(i: u32) -> Vec2 {
+    let angle = i as f32 * 2.399_963;
+    let radius = 30.0 + 28.0 * (i as f32 / TREES as f32).sqrt();
+    Vec2::new(angle.sin(), angle.cos()) * radius
 }
 
 /// Tính cả người đang đứng trong khung cửa.
@@ -154,10 +166,10 @@ fn setup(
     let roof = paint(0.45, 0.18, 0.12);
     let bark = paint(0.3, 0.2, 0.12);
     let planks = paint(0.6, 0.36, 0.16);
-    let leaves = paint(0.1, 0.28, 0.12);
 
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(300.0, 300.0))),
+        Ground,
+        Mesh3d(meshes.add(ground_mesh())),
         MeshMaterial3d(grass),
         RigidBody::Static,
         Collider::half_space(Vec3::Y),
@@ -305,23 +317,34 @@ fn setup(
         ));
     }
 
-    let trunk = meshes.add(Cylinder::new(0.3, 3.0));
-    let crown = meshes.add(Cone::new(1.8, 5.0));
     for i in 0..TREES {
-        // Góc vàng rải cây đều mà không cần số ngẫu nhiên.
-        let angle = i as f32 * 2.399_963;
-        let radius = 30.0 + 28.0 * (i as f32 / TREES as f32).sqrt();
+        let at = tree_spot(i);
         commands.spawn((
-            Mesh3d(trunk.clone()),
-            MeshMaterial3d(bark.clone()),
-            Transform::from_xyz(angle.sin() * radius, 1.5, angle.cos() * radius),
+            Transform::from_xyz(at.x, 1.5, at.y),
             RigidBody::Static,
             Collider::cylinder(0.3, 3.0),
-            children![(
-                Mesh3d(crown.clone()),
-                MeshMaterial3d(leaves.clone()),
-                Transform::from_xyz(0.0, 3.0, 0.0),
-            )],
         ));
     }
+}
+
+/// Lưới mặt đất với các mảng sáng tối rộng, để ô texture lặp lại không lộ ra.
+fn ground_mesh() -> Mesh {
+    let mesh = Plane3d::default()
+        .mesh()
+        .size(GROUND_SIZE, GROUND_SIZE)
+        .subdivisions(99)
+        .build();
+    let shades: Vec<_> = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(points)) => points
+            .iter()
+            .map(|[x, _, z]| {
+                let wide = (x * 0.13 + (z * 0.07).sin() * 2.0).sin();
+                let small = (z * 0.21 + (x * 0.17).cos() * 1.7).sin();
+                let light = 1.0 + 0.13 * wide + 0.09 * small;
+                [light * (1.0 + 0.08 * small), light, light * 0.95, 1.0]
+            })
+            .collect(),
+        _ => return mesh,
+    };
+    mesh.with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, shades)
 }

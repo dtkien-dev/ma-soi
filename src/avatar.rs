@@ -209,7 +209,10 @@ pub fn plugin(app: &mut App) {
     )
     // Test chạy không có bộ nạp glTF.
     .add_systems(Startup, load.run_if(resource_exists::<Assets<Gltf>>))
-    .add_systems(Update, report_missing.run_if(resource_exists::<Wardrobe>))
+    .add_systems(
+        Update,
+        report_missing::<Gltf>.run_if(resource_exists::<Wardrobe>),
+    )
     .add_observer(rig);
 }
 
@@ -240,14 +243,14 @@ fn load(
 }
 
 /// Báo cả trên màn hình, vì bản đóng gói không có cửa sổ dòng lệnh để đọc lỗi.
-fn report_missing(
-    mut failures: MessageReader<AssetLoadFailedEvent<Gltf>>,
+pub fn report_missing<A: Asset>(
+    mut failures: MessageReader<AssetLoadFailedEvent<A>>,
     mut news: MessageWriter<News>,
 ) {
     for failure in failures.read() {
-        error!("Không nạp được mô hình {}: {}", failure.path, failure.error);
+        error!("Không nạp được {}: {}", failure.path, failure.error);
         news.write(News(format!(
-            "Thiếu hoặc hỏng file assets/{}, một số nhân vật sẽ vô hình.",
+            "Thiếu hoặc hỏng file assets/{}, một số hình hoặc chữ sẽ hiện sai.",
             failure.path
         )));
     }

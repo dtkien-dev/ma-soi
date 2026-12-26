@@ -6,8 +6,8 @@ use bevy::{input::keyboard::KeyboardInput, prelude::*};
 use bevy_replicon::prelude::*;
 
 use crate::{
-    avatar::{Avatar, color, name},
-    clock::{Clock, Phase, font},
+    avatar::{Avatar, color, name, report_missing},
+    clock::{Clock, Phase, font, title},
     net::{Mode, News, You, connect, lan_address},
     player::Watching,
     round::{Role, Round, SLOTS, Stage, VOTE_TIME, Wish},
@@ -47,12 +47,23 @@ struct Address(String);
 struct Lines(Vec<(f32, String)>);
 #[derive(Resource)]
 struct Lan(Option<Ipv4Addr>);
+/// Giữ hai font luôn được nạp; `font` và `title` gọi chúng bằng tên.
+#[derive(Resource)]
+struct Fonts {
+    _loaded: [Handle<Font>; 2],
+}
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Address>()
         .init_resource::<Lines>()
         .insert_resource(Lan(lan_address()))
         .add_systems(Startup, setup)
+        // Test chạy không có bộ nạp font.
+        .add_systems(Startup, load_fonts.run_if(resource_exists::<Assets<Font>>))
+        .add_systems(
+            Update,
+            report_missing::<Font>.run_if(resource_exists::<Fonts>),
+        )
         .add_systems(
             Update,
             ((type_address, menu_keys).run_if(panel_closed), label_menu)
@@ -71,6 +82,13 @@ pub fn plugin(app: &mut App) {
                 color: Color::BLACK,
             });
         });
+}
+
+fn load_fonts(server: Res<AssetServer>, mut commands: Commands) {
+    commands.insert_resource(Fonts {
+        _loaded: ["AlegreyaSans-Medium.ttf", "GrenzeGotisch.ttf"]
+            .map(|file| server.load(format!("fonts/{file}"))),
+    });
 }
 
 fn corner(node: Node) -> Node {
@@ -134,7 +152,7 @@ fn setup(mut commands: Commands) {
         .with_child((
             Banner,
             Text::default(),
-            font(40.0),
+            title(44.0),
             TextLayout::justify(Justify::Center),
         ));
     commands
@@ -174,7 +192,7 @@ fn setup(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.02, 0.02, 0.06, 0.6)),
         ))
         .with_children(|menu| {
-            menu.spawn((Text::new("MA SÓI"), font(80.0)));
+            menu.spawn((Text::new("Ma Sói"), title(96.0)));
             for item in [
                 Item::Solo,
                 Item::Wish,
@@ -464,22 +482,25 @@ fn show_rows(
 
 fn show_banner(
     clock: Res<Clock>,
+    open: Res<SettingsOpen>,
     round: Option<Single<&Round>>,
     mut banner: Single<&mut Text, With<Banner>>,
 ) {
     let text = match round.as_ref().map(|round| (round.stage, round.wanted)) {
+        // Nằm đúng chỗ tiêu đề bảng Cài đặt.
+        _ if open.0 => String::new(),
         Some((Stage::Over { village_won }, _)) => if village_won {
-            "DÂN LÀNG THẮNG\nHai con sói đã bị tiêu diệt"
+            "Dân làng thắng\nHai con sói đã bị tiêu diệt"
         } else {
-            "MA SÓI THẮNG\nLàng không còn đủ người chống lại"
+            "Ma sói thắng\nLàng không còn đủ người chống lại"
         }
         .into(),
-        Some((Stage::Playing, Some(wanted))) => format!("TRUY NÃ: {}", name(wanted)),
+        Some((Stage::Playing, Some(wanted))) => format!("Truy nã: {}", name(wanted)),
         Some((Stage::Playing, None))
             if clock.phase() == Phase::Dusk && clock.elapsed() < VOTE_TIME =>
         {
             format!(
-                "HỌP LÀNG · còn {} giây để bỏ phiếu",
+                "Họp làng · còn {} giây để bỏ phiếu",
                 (VOTE_TIME - clock.elapsed()).ceil()
             )
         }

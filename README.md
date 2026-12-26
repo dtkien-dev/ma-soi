@@ -85,7 +85,7 @@ ngay. Ván chơi vẫn chạy trong lúc mở bảng.
 
 | Mục | Lựa chọn |
 |---|---|
-| Chất lượng | Nhẹ: không bóng, không khử răng cưa, vẽ tối đa 720 dòng. Vừa (mặc định): có bóng. Đẹp: bóng nét, khử răng cưa |
+| Chất lượng | Nhẹ: không bóng, không khử răng cưa, bớt cỏ, vẽ tối đa 720 dòng. Vừa (mặc định): có bóng. Đẹp: bóng nét, khử răng cưa |
 | Khung hình | Tối đa 30, 60 (mặc định) hoặc không giới hạn |
 | Âm lượng | Tắt tiếng, 25%, 50%, 75%, 100% |
 | Độ nhạy chuột | 50% đến 200% |
@@ -99,9 +99,11 @@ Máy yếu hoặc nóng thì chọn Nhẹ và 30 khung hình. Cài đặt đư�
 
 Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `round.rs` là luật
 ván chơi, `combat.rs` là đòn đánh và tuyệt chiêu, `bots.rs` là bot, `village.rs` là bản đồ và cửa,
+`nature.rs` là hình cây cỏ, `clock.rs` là giờ giấc và bầu trời,
 `settings.rs` là cài đặt, `avatar.rs` là nhân vật và hoạt ảnh.
 
-Mô hình nhân vật nằm trong `assets/`, do Quaternius làm, giấy phép CC0 (xem `assets/LICENSES.txt`).
+Mô hình nhân vật và cây cỏ nằm trong `assets/`, do Quaternius làm, giấy phép CC0; hai font chữ theo
+giấy phép OFL (xem `assets/LICENSES.txt`).
 Thư mục này phải nằm cạnh file chạy.
 
 Chạy `cargo test` để kiểm tra toàn bộ luật, kể cả nối mạng giả lập và ván toàn bot.

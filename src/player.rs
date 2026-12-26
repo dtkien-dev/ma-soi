@@ -4,6 +4,7 @@ use avian3d::prelude::*;
 use bevy::{
     input::mouse::AccumulatedMouseMotion,
     prelude::*,
+    render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection},
     window::{CursorGrabMode, CursorOptions},
 };
 
@@ -60,6 +61,19 @@ fn setup(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
         SpatialListener::new(0.3),
+        // Màu và độ xa của sương do `clock.rs` chỉnh theo giờ.
+        DistanceFog::default(),
+        ColorGrading {
+            global: ColorGradingGlobal {
+                post_saturation: 1.04,
+                ..default()
+            },
+            midtones: ColorGradingSection {
+                contrast: 1.05,
+                ..default()
+            },
+            ..default()
+        },
         // Góc nhìn toàn cảnh ngôi làng phía sau menu.
         Transform::from_xyz(-26.0, 16.0, 30.0).looking_at(Vec3::ZERO, Vec3::Y),
         OrbitCamera {

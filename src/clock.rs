@@ -1,5 +1,7 @@
 //! Chu kỳ Ngày → Hoàng hôn → Đêm → Bình minh, cùng mặt trời, mặt trăng và màu trời.
 
+use std::f32::consts::{FRAC_PI_2, TAU};
+
 use bevy_replicon::prelude::*;
 
 use crate::{
@@ -7,7 +9,14 @@ use crate::{
     round::{Round, Stage},
     settings::{Quality, Settings},
 };
-use bevy::{prelude::*, text::GenericFontFamily};
+use bevy::{
+    asset::RenderAssetUsages,
+    camera::visibility::NoFrustumCulling,
+    light::{NotShadowCaster, NotShadowReceiver},
+    mesh::{Indices, PrimitiveTopology},
+    prelude::*,
+    text::FontFeatureTag,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -106,16 +115,182 @@ pub fn plugin(app: &mut App) {
 
 pub fn font(size: f32) -> TextFont {
     TextFont {
-        font: FontSource::Generic(GenericFontFamily::SansSerif),
+        // Font hệ thống lo ký tự mà Alegreya thiếu (♥) và cả khi thiếu file font.
+        font: FontSource::families("Alegreya Sans, sans-serif"),
         font_size: FontSize::Px(size),
+        // Chữ số mặc định của Alegreya cao thấp không đều, đồng hồ đếm trông bị nhảy.
+        font_features: [FontFeatureTag::LINING_FIGURES].into(),
         ..default()
     }
 }
 
-fn setup(mut commands: Commands) {
-    commands.spawn((Sun, DirectionalLight::default()));
+/// Chữ lớn: tên game, tên bảng, thông báo giữa màn hình.
+pub fn title(size: f32) -> TextFont {
+    TextFont {
+        font: FontSource::families("Grenze Gotisch, Alegreya Sans, sans-serif"),
+        weight: FontWeight::SEMIBOLD,
+        ..font(size)
+    }
+}
+
+/// Bán kính vòm trời, xa hơn mép đất.
+const SKY: f32 = 900.0;
+const STARS: u32 = 800;
+
+/// Vật liệu của các lớp trời; chỉ đổi màu và độ trong nên không cần shader riêng.
+#[derive(Resource)]
+struct Sky {
+    haze: Handle<StandardMaterial>,
+    sun: Handle<StandardMaterial>,
+    moon: Handle<StandardMaterial>,
+    stars: Handle<StandardMaterial>,
+}
+
+/// Màu trời và ánh sáng, chỉ phụ thuộc độ cao mặt trời nên không bao giờ nhảy giữa hai pha.
+struct Look {
+    daylight: f32,
+    /// Mạnh nhất khi mặt trời sát chân trời.
+    glow: f32,
+    night: f32,
+    zenith: LinearRgba,
+    horizon: LinearRgba,
+}
+
+impl Look {
+    fn at(height: f32) -> Self {
+        let daylight = ((height + 0.15) / 0.45).clamp(0.0, 1.0);
+        let glow = (1.0 - height.abs() / 0.35).max(0.0);
+        let blend = |night: Color, day: Color, dusk: Color| {
+            night.mix(&day, daylight).mix(&dusk, glow * 0.75).into()
+        };
+        Self {
+            daylight,
+            glow,
+            night: ((-0.08 - height) / 0.2).clamp(0.0, 1.0),
+            zenith: blend(
+                Color::srgb(0.02, 0.03, 0.09),
+                Color::srgb(0.2, 0.47, 0.82),
+                Color::srgb(0.25, 0.25, 0.45),
+            ),
+            horizon: blend(
+                Color::srgb(0.07, 0.1, 0.2),
+                Color::srgb(0.66, 0.82, 0.93),
+                Color::srgb(0.95, 0.52, 0.3),
+            ),
+        }
+    }
+}
+
+/// Chỏm cầu quanh trục +Z, mỗi vòng là (góc lệch trục tính bằng độ, độ đục).
+fn cap(rings: &[(f32, f32)]) -> Mesh {
+    const SIDES: u32 = 48;
+    let (mut points, mut colors, mut indices) = (vec![], vec![], vec![]);
+    for (ring, &(angle, alpha)) in (0..).zip(rings) {
+        for side in 0..SIDES {
+            let around = Quat::from_rotation_z(side as f32 * TAU / SIDES as f32);
+            let tilt = Quat::from_rotation_x(angle.to_radians());
+            points.push(around * tilt * Vec3::Z * SKY);
+            colors.push([1.0, 1.0, 1.0, alpha]);
+            if ring > 0 {
+                let (here, next) = (ring * SIDES + side, ring * SIDES + (side + 1) % SIDES);
+                let (below, below_next) = (here - SIDES, next - SIDES);
+                indices.extend([below, here, next, below, next, below_next]);
+            }
+        }
+    }
+    sky_mesh(points, colors, indices)
+}
+
+fn stars() -> Mesh {
+    let (mut points, mut colors, mut indices) = (vec![], vec![], vec![]);
+    let random = |seed: f32| (seed.sin() * 43_758.547).fract().abs();
+    for i in 0..STARS {
+        let seed = i as f32;
+        let height = random(seed + 0.3);
+        let around = Quat::from_rotation_y(random(seed * 1.7 + 5.1) * TAU);
+        let turn = around * Quat::from_rotation_x(-height.asin());
+        // Bình phương để đa số là sao mờ, chỉ vài ngôi sáng hẳn.
+        let bright = random(seed * 2.3 + 9.7).powi(2);
+        let size = 1.0 + 1.8 * bright;
+        for corner in [Vec2::NEG_X, Vec2::NEG_Y, Vec2::X, Vec2::Y] {
+            points.push(turn * (corner * size).extend(SKY));
+            colors.push([1.0, 1.0, 1.0, 0.25 + 0.75 * bright]);
+        }
+        indices.extend([0, 1, 2, 0, 2, 3].map(|corner| i * 4 + corner));
+    }
+    sky_mesh(points, colors, indices)
+}
+
+fn sky_mesh(points: Vec<Vec3>, colors: Vec<[f32; 4]>, indices: Vec<u32>) -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let mut layer = |mesh: Mesh, order: f32| {
+        let material = materials.add(StandardMaterial {
+            unlit: true,
+            fog_enabled: false,
+            cull_mode: None,
+            alpha_mode: AlphaMode::Blend,
+            // Mọi lớp cùng tâm nên phải nói rõ lớp nào vẽ sau.
+            depth_bias: order,
+            ..default()
+        });
+        let layer = (
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(material.clone()),
+            NotShadowCaster,
+            NotShadowReceiver,
+            NoFrustumCulling,
+        );
+        (layer, material)
+    };
+    // Nền trời là `ClearColor` (đỉnh trời); lớp này phủ màu chân trời, nhạt dần khi lên cao.
+    let rise = [96, 90, 87, 84, 80, 75, 69, 62, 54, 44, 32, 18, 0];
+    let haze = rise.map(|angle| {
+        let up = 90.0 - angle as f32;
+        (angle as f32, (-up.max(0.0) / 16.0).exp())
+    });
+    let (stars, stars_paint) = layer(stars(), 1.0);
+    let (haze, haze_paint) = layer(cap(&haze), 2.0);
+    let halo = |disc: f32, light: f32, reach: f32| {
+        cap(&[
+            (0.0, 1.0),
+            (disc, 1.0),
+            (disc + 0.15, light),
+            (disc + reach * 0.1, light * 0.6),
+            (disc + reach * 0.35, light * 0.22),
+            (disc + reach, 0.0),
+        ])
+    };
+    let (sun, sun_paint) = layer(halo(1.6, 0.04, 40.0), 3.0);
+    let (moon, moon_paint) = layer(halo(1.8, 0.05, 14.0), 4.0);
+    commands.insert_resource(Sky {
+        haze: haze_paint,
+        sun: sun_paint,
+        moon: moon_paint,
+        stars: stars_paint,
+    });
+    commands.spawn(stars);
+    commands.spawn((
+        haze,
+        Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
+    ));
+    // Đèn quay lưng về phía +Z, nên chỏm cầu của nó nằm đúng chỗ ánh sáng phát ra.
+    commands.spawn((Sun, sun, DirectionalLight::default()));
     commands.spawn((
         Moon,
+        moon,
         DirectionalLight {
             color: Color::srgb(0.6, 0.7, 1.0),
             ..default()
@@ -168,14 +343,21 @@ fn update_sky(
     settings: Res<Settings>,
     mut sun: Single<(&mut Transform, &mut DirectionalLight), (With<Sun>, Without<Moon>)>,
     mut moon: Single<&mut DirectionalLight, With<Moon>>,
-    mut sky: ResMut<ClearColor>,
+    sky: Res<Sky>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut fogs: Query<&mut DistanceFog>,
+    mut background: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
 ) {
     let angle = clock.now().sun_angle;
     let height = angle.sin();
-    let daylight = ((height + 0.15) / 0.45).clamp(0.0, 1.0);
-    // Mạnh nhất khi mặt trời sát chân trời.
-    let glow = (1.0 - height.abs() / 0.35).max(0.0);
+    let Look {
+        daylight,
+        glow,
+        night,
+        zenith,
+        horizon,
+    } = Look::at(height);
 
     let (transform, light) = &mut *sun;
     **transform = Transform::from_xyz(angle.cos(), height, 0.4).looking_at(Vec3::ZERO, Vec3::Y);
@@ -187,9 +369,26 @@ fn update_sky(
     light.shadow_maps_enabled = shadows && light.illuminance > 0.0;
     moon.shadow_maps_enabled = shadows && moon.illuminance > 0.0;
 
-    sky.0 = Color::srgb(0.02, 0.03, 0.08)
-        .mix(&Color::srgb(0.45, 0.7, 0.95), daylight)
-        .mix(&Color::srgb(0.9, 0.45, 0.25), glow * 0.6);
+    background.0 = zenith.into();
+    let sunshine = LinearRgba::from(light.color) * 16.0;
+    for (paint, color) in [
+        (&sky.haze, horizon),
+        (&sky.sun, sunshine.with_alpha(1.0)),
+        (&sky.moon, LinearRgba::rgb(2.0, 2.2, 2.5).with_alpha(night)),
+        (&sky.stars, LinearRgba::WHITE.with_alpha(night)),
+    ] {
+        if let Some(mut paint) = materials.get_mut(paint) {
+            paint.base_color = color.into();
+        }
+    }
+    // Giống nhau ở mọi mức chất lượng để không ai nhìn xa hơn ai; đêm thì lùi ra ngoài tầm làng.
+    for mut fog in &mut fogs {
+        fog.color = horizon.into();
+        fog.falloff = FogFalloff::Linear {
+            start: 90.0.lerp(50.0, daylight),
+            end: 290.0,
+        };
+    }
     ambient.color = Color::srgb(0.5, 0.6, 1.0).mix(&Color::WHITE, daylight);
     ambient.brightness = 250.0.lerp(500.0, daylight);
 }
@@ -217,6 +416,8 @@ fn update_hud(clock: Res<Clock>, mode: Res<Mode>, mut hud: Single<&mut Text, Wit
 
 #[cfg(test)]
 mod tests {
+    use bevy::color::color_difference::EuclideanDistance;
+
     use super::*;
 
     #[test]
@@ -242,6 +443,8 @@ mod tests {
             .init_resource::<Settings>()
             .init_resource::<ClearColor>()
             .init_resource::<GlobalAmbientLight>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
             .add_systems(Startup, setup)
             .add_systems(Update, update_sky);
         let mut shadows = |time, quality| {
@@ -259,6 +462,20 @@ mod tests {
         assert_eq!(shadows(midnight, Quality::Medium), (false, true));
         assert_eq!(shadows(noon, Quality::Light), (false, false));
         assert_eq!(shadows(midnight, Quality::Light), (false, false));
+    }
+
+    #[test]
+    fn sky_changes_smoothly_all_day() {
+        let look = |time: f32| Look::at(Clock(time).now().sun_angle.sin());
+        for step in 0..(CYCLE * 10.0) as u32 {
+            let (now, next) = (look(step as f32 / 10.0), look((step + 1) as f32 / 10.0));
+            for (a, b) in [(now.zenith, next.zenith), (now.horizon, next.horizon)] {
+                assert!(a.distance(&b) < 0.02, "giây {}", step / 10);
+            }
+            assert!((now.night - next.night).abs() < 0.05);
+        }
+        let (noon, midnight) = (look(45.0), look(240.0));
+        assert_eq!((noon.night, midnight.night), (0.0, 1.0));
     }
 
     #[test]
