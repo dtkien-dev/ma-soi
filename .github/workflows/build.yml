@@ -1,0 +1,52 @@
+name: build
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            # Cùng target với bundle-macos.sh để không phải biên dịch thư viện hai lần.
+            target: --target aarch64-apple-darwin
+            bundle: scripts/bundle-macos.sh
+          - os: windows-2025
+            bundle: scripts/bundle.sh
+          # Bản build chỉ chạy được trên máy có glibc bằng hoặc mới hơn máy này.
+          - os: ubuntu-24.04
+            bundle: scripts/bundle.sh
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ pkg-config libx11-dev libasound2-dev libudev-dev \
+            libwayland-dev libxkbcommon-x11-0 libfontconfig1-dev
+      - run: rustup update stable --no-self-update && rustup default stable
+      # Test ở bản release để bước đóng gói dùng lại được thư viện đã biên dịch.
+      - run: cargo test --release --locked ${{ matrix.target }}
+      - run: ${{ matrix.bundle }}
+      # File đã nén sẵn; nén lần nữa sẽ mất quyền chạy và thành zip trong zip.
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/ma-soi-*.*
+          archive: false
+          if-no-files-found: error

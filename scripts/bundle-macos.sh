@@ -1,11 +1,21 @@
 #!/bin/sh
-# Đóng gói "Ma Sói.app" và file zip để gửi cho bạn bè dùng Mac.
+# Đóng gói "Ma Sói.app" và file zip cho cả máy Apple Silicon và Intel.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --release
+arm=aarch64-apple-darwin
+intel=x86_64-apple-darwin
+rustup target add "$arm" "$intel"
+cargo build --release --target "$arm"
+cargo build --release --target "$intel"
 app="dist/Ma Sói.app"
-mkdir -p "$app/Contents/MacOS"
-cp target/release/ma-soi "$app/Contents/MacOS/ma-soi"
+# Dựng lại từ đầu để không sót file của bản cũ.
+if [ -d "$app" ]; then rm -r "$app"; fi
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+lipo -create "target/$arm/release/ma-soi" "target/$intel/release/ma-soi" \
+    -output "$app/Contents/MacOS/ma-soi"
+# Bevy tìm assets/ cạnh file chạy, còn codesign đòi dữ liệu phải nằm trong Resources.
+cp -R assets "$app/Contents/Resources/assets"
+ln -s ../Resources/assets "$app/Contents/MacOS/assets"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -23,5 +33,6 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 codesign --force --sign - "$app"
+codesign --verify --strict --deep "$app"
 ditto -c -k --keepParent "$app" dist/ma-soi-macos.zip
 echo "Xong: $app và dist/ma-soi-macos.zip"

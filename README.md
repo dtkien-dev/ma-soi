@@ -3,12 +3,42 @@
 Game hành động góc nhìn thứ 3 theo luật Ma Sói, viết bằng Rust và Bevy 0.20.
 Một ván có 8 nhân vật, trong đó 2 là sói. Chỗ thiếu người do bot đóng, bot cũng có thể là sói.
 
-## Chơi
+## Tải và chạy
+
+Chạy từ mã nguồn: cài [Rust](https://rustup.rs) 1.97.1 trở lên rồi gõ `cargo run --release`. Lần đầu
+biên dịch mất vài phút. Muốn gửi cho bạn bè thì đóng gói ngay trên hệ điều hành đó:
+
+| Nền tảng | Lệnh đóng gói | File trong `dist/` | Đã thử tới đâu |
+|---|---|---|---|
+| macOS, chip Apple và Intel | `./scripts/bundle-macos.sh` | `ma-soi-macos.zip` | Mở được trên M4; bản Intel mới thử qua Rosetta |
+| Windows x86_64 | `./scripts/bundle.sh` trong Git Bash | `ma-soi-windows-x86_64.zip` | Mới qua `cargo check`, chưa chạy thật |
+| Linux x86_64 | `./scripts/bundle.sh` | `ma-soi-linux-x86_64.tar.gz` | Mới qua `cargo check`, chưa chạy thật |
+
+Khi repo đã ở trên GitHub, `.github/workflows/build.yml` tự test và đóng gói cả ba; tải ở mục Artifacts
+của lần chạy trong tab Actions. Workflow này chưa từng chạy.
+
+**macOS.** App chưa được Apple xác minh (notarize) nên lần đầu mở file tải về sẽ bị chặn. Bấm Done, vào
+System Settings > Privacy & Security, kéo xuống bấm Open Anyway, rồi bấm Open. Chỉ làm vậy khi nhận file
+từ người bạn tin. Khi máy hỏi quyền truy cập mạng nội bộ, hãy cho phép để chơi cùng bạn bè.
+
+**Windows.** Giải nén cả thư mục rồi mở `ma-soi.exe`. File chưa ký nên SmartScreen hiện "Windows protected
+your PC": bấm More info > Run anyway. Máy do công ty quản lý hoặc bật Smart App Control có thể chặn hẳn.
+Chủ phòng cần cho phép game khi tường lửa hỏi. Biên dịch từ mã nguồn cần Visual Studio Build Tools
+(phần C++).
+
+**Linux.** `tar -xzf ma-soi-linux-x86_64.tar.gz && ./ma-soi/ma-soi`. Cần trình điều khiển Vulkan
+(`mesa-vulkan-drivers` hoặc của NVIDIA), ALSA, udev, fontconfig, thư viện Wayland và một font có dấu
+tiếng Việt. Bản đóng gói chỉ chạy trên máy có glibc bằng hoặc mới hơn máy đã biên dịch (workflow dùng
+Ubuntu 24.04). Biên dịch trên Ubuntu cần:
 
 ```sh
-cargo run --release          # chạy từ mã nguồn, lần đầu biên dịch mất vài phút
-./scripts/bundle-macos.sh    # đóng gói dist/Ma Sói.app
+sudo apt-get install g++ pkg-config libx11-dev libasound2-dev libudev-dev libwayland-dev \
+    libxkbcommon-x11-0 libfontconfig1-dev
 ```
+
+Chưa có bản cho trình duyệt và điện thoại.
+
+## Chơi
 
 - **Một mình:** chọn vai hoặc để ngẫu nhiên, rồi bấm Enter.
 - **Cùng bạn bè:** một người chọn "Mở phòng" và đọc địa chỉ IP trên màn hình; người khác gõ địa chỉ

@@ -1,0 +1,3 @@
+# Gộp thư viện C vào file exe để máy Windows khác chạy được mà không cần cài Visual C++.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
