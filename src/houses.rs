@@ -12,14 +12,17 @@ use bevy::{
 };
 
 use crate::{
+    avatar::Form,
     nature,
-    village::{DOOR_HEALTH, Door},
+    village::{DOOR_HEALTH, Door, at_doorstep},
 };
 
 /// Cửa mở áp gần sát mặt ngoài tường, nên không thành vật chắn trông đặc mà đi xuyên được.
 const OPEN: f32 = -3.05;
 /// Rad mỗi giây.
 const SWING: f32 = 9.0;
+/// Cánh cửa còn mở chừng này giây sau khi có người đi qua, để họ vào sâu rồi camera mới bị cửa chắn.
+const LINGER: f32 = 0.6;
 /// Mỗi cú vồ làm cánh cửa xệ thêm chừng này; hơn hai nấc là hở khe ở khung.
 const SAG: f32 = 0.011;
 
@@ -36,11 +39,21 @@ pub struct Shown(pub RangeInclusive<u8>);
 pub struct Hinge {
     house: usize,
     angle: f32,
+    linger: f32,
 }
 
 impl Hinge {
     pub fn new(house: usize) -> Self {
-        Self { house, angle: OPEN }
+        Self {
+            house,
+            angle: OPEN,
+            linger: 0.0,
+        }
+    }
+
+    /// Cánh của nhà này đang hé, camera nhìn qua được.
+    pub fn ajar(&self, house: usize) -> bool {
+        self.house == house && self.angle < -0.1
     }
 }
 
@@ -152,8 +165,10 @@ fn drift(time: Res<Time>, mut smoke: Query<&mut Transform, With<Smoke>>) {
     }
 }
 
+/// Chỉ là hình: cửa đóng vẫn mở cánh cho người đi vào, nhưng khối va chạm chặn sói thì không đổi.
 fn swing(
     time: Res<Time>,
+    avatars: Query<(&Form, &Transform), Without<Hinge>>,
     doors: Query<(&Door, Has<ColliderDisabled>)>,
     mut hinges: Query<(&mut Hinge, &mut Transform, &Children)>,
     mut parts: Query<(&Shown, &mut Visibility)>,
@@ -162,7 +177,17 @@ fn swing(
         let Some((door, open)) = doors.iter().find(|(door, _)| door.house == hinge.house) else {
             continue;
         };
-        let wanted = if open { OPEN } else { 0.0 };
+        hinge.linger -= time.delta_secs();
+        if avatars.iter().any(|(form, body)| {
+            *form == Form::Human && at_doorstep(hinge.house, body.translation.xz())
+        }) {
+            hinge.linger = LINGER;
+        }
+        let wanted = if open || hinge.linger > 0.0 {
+            OPEN
+        } else {
+            0.0
+        };
         if hinge.angle != wanted {
             let step = SWING * time.delta_secs();
             hinge.angle += (wanted - hinge.angle).clamp(-step, step);

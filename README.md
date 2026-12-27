@@ -60,18 +60,24 @@ pha; bấm H để tắt hoặc bật.
 | Pha | Thời lượng | Diễn ra |
 |---|---|---|
 | Ngày | 90 giây | Quan sát, gia cố cửa, lần theo vết máu, tố cáo. Mọi người bấm Enter để bỏ qua |
-| Hoàng hôn | 90 giây | 30 giây bỏ phiếu, 35 giây truy nã người nhiều phiếu nhất, rồi về nhà |
-| Đêm | 120 giây | Sói hiện hình đi săn. Cả bầy chỉ cắn chết được một người mỗi đêm, cắn xong thì trời sáng sau 20 giây |
-| Bình minh | 15 giây | Sói về hình người, cửa được sửa |
+| Hoàng hôn | 90 giây | 30 giây bỏ phiếu (hòa thì Trưởng làng có thêm tối đa 10 giây để chọn), 35 giây truy nã người nhiều phiếu nhất, rồi còn 15 đến 25 giây chuẩn bị cho đêm |
+| Đêm | 128 giây | Màn đen 3 giây: ai cũng bị đưa tới một chỗ ngẫu nhiên ngoài trời, sói hóa hình. Rồi sói bị giữ chân 5 giây cho dân chạy vào nhà, sau đó mới đi săn. Cả bầy chỉ cắn chết được một người mỗi đêm, cắn xong thì trời sáng sau 20 giây |
+| Bình minh | 15 giây | Màn đen 3 giây: ai cũng bị đổi chỗ lần nữa, sói về hình người. Cửa được sửa |
 
 - **Dân thắng** khi hết sói. **Sói thắng** khi số sói bằng hoặc hơn số người còn lại.
-- Cần 3 phiếu (hoặc quá nửa khi làng còn 3 người) và không hòa thì mới có người bị truy nã.
+- Người dẫn đầu một mình cần 3 phiếu (hoặc quá nửa khi làng còn 3 người) mới bị truy nã.
+- Đầu ván làng bốc thăm một Trưởng làng, ai cũng biết là ai và có thể trúng cả sói. Hòa từ 2 phiếu
+  mỗi người thì Trưởng làng bấm số chọn một trong những người đang hòa, kể cả chính mình; không chọn thì không ai bị
+  truy nã. Trưởng làng chết thì làng bốc người khác, được cứu sống cũng không lấy lại chức.
 - Chỉ đánh được sói đang hiện hình hoặc người bị truy nã. Đánh người khác thì tự mất máu, trừ lúc
   cả làng đang truy nã hoặc bạn đang được Kỵ sĩ hiệu triệu.
 - Phiếu kín: ai cũng thấy tổng số phiếu của từng người, nhưng chỉ thấy lá phiếu của chính mình.
 - Sói vừa cắn xong thì nhỏ máu: 3 giây đầu thành vệt dày, đuôi vệt chỉ hướng nó chạy, rồi thưa dần
   và hết sau 10 giây. Sói bấm E cạnh giếng giữa làng để rửa thì hết nhỏ máu ngay, nhưng ở gần sẽ nghe
   tiếng nước và còn lại một vết máu bên giếng.
+- Trong 5 giây đếm ngược đầu đêm, sói chưa đi săn và cũng không bị thương.
+- Ban đêm dân vào nhà lúc nào cũng được, nhưng đã vào thì tới sáng mới ra được, trừ khi cửa bị phá vỡ.
+  Cửa đóng cũng chặn đòn đánh, đuốc và chiêu phải nhắm của dân; Tiên tri soi bằng phím số thì không bị chặn.
 - Người chết theo dõi người còn sống và gây tiếng động được.
 
 ## Vai
@@ -89,7 +95,7 @@ pha; bấm H để tắt hoặc bật.
 ## Phím
 
 Bấm chuột để xoay camera, Esc thả chuột, Esc lần nữa mở hoặc đóng Cài đặt, WASD đi, Shift chạy, Space nhảy, chuột trái đánh hoặc vồ,
-Q tuyệt chiêu của vai, R bình độc (chỉ Phù thủy), 1-8 bỏ phiếu hoặc tố cáo (Tiên tri ban đêm: soi), Enter bỏ qua ngày.
+Q tuyệt chiêu của vai, R bình độc (chỉ Phù thủy), 1-8 bỏ phiếu hoặc tố cáo (Tiên tri ban đêm: soi; Trưởng làng khi hòa phiếu: chọn người bị truy nã), Enter bỏ qua ngày.
 E là đồ dùng vai nào cũng có: gia cố cửa (ngày) hoặc ném đuốc làm chậm sói (đêm).
 Góc dưới màn hình chỉ hiện những phím dùng được ngay lúc đó.
 H tắt hoặc bật lời hướng dẫn và nhắc phím. Chơi một mình thì giữ T để tua thời gian.

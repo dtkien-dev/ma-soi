@@ -30,10 +30,17 @@ pub enum Phase {
 const PHASES: [(Phase, f32, f32, f32); 4] = [
     (Phase::Day, 90.0, 15.0, 165.0),
     (Phase::Dusk, 90.0, 165.0, 190.0),
-    (Phase::Night, 120.0, 190.0, 350.0),
+    (Phase::Night, 128.0, 190.0, 350.0),
     (Phase::Dawn, 15.0, 350.0, 375.0),
 ];
-pub const CYCLE: f32 = 315.0;
+pub const CYCLE: f32 = 323.0;
+/// Đầu đêm và đầu bình minh mọi màn hình tối đen chừng này giây, không ai làm được gì.
+pub const BLACKOUT: f32 = 3.0;
+/// Giây thứ mấy của màn đen thì đổi chỗ và đổi hình. Trễ hơn lúc bắt đầu tối để máy có mạng chậm cũng đã
+/// đen hẳn, và để người đang nhảy kịp chạm đất.
+const RESHUFFLE: f32 = 1.0;
+/// Rồi sói còn bị giữ chân chừng này giây cho dân chạy.
+const HEAD_START: f32 = 5.0;
 /// Giữ T để tua khi chơi một mình. Ban ngày và bình minh không có gì xảy ra nên chỉ cần tua đồng
 /// hồ; lúc khác phải tua cả thế giới, nếu không người bị truy nã luôn thoát vì chẳng ai chạy kịp.
 const SKIP_CLOCK: f32 = 30.0;
@@ -67,6 +74,30 @@ impl Clock {
 
     pub fn remaining(&self) -> f32 {
         self.now().remaining
+    }
+
+    pub fn blackout(&self) -> bool {
+        matches!(self.phase(), Phase::Night | Phase::Dawn) && self.elapsed() < BLACKOUT
+    }
+
+    /// Nửa sau của màn đen, khi mọi người đã đổi chỗ và đổi hình.
+    pub fn reshuffled(&self) -> bool {
+        self.blackout() && self.elapsed() >= RESHUFFLE
+    }
+
+    /// Sói đang hiện hình, từ giữa màn đen đầu đêm tới giữa màn đen đầu bình minh.
+    pub fn wolves_out(&self) -> bool {
+        match self.phase() {
+            Phase::Night => self.elapsed() >= RESHUFFLE,
+            Phase::Dawn => self.elapsed() < RESHUFFLE,
+            Phase::Day | Phase::Dusk => false,
+        }
+    }
+
+    /// Hết màn đen, còn bao nhiêu giây nữa sói mới được săn.
+    pub fn head_start(&self) -> Option<f32> {
+        let left = BLACKOUT + HEAD_START - self.elapsed();
+        (self.phase() == Phase::Night && !self.blackout() && left > 0.0).then_some(left)
     }
 
     /// Tua tới khi pha hiện tại chỉ còn `seconds` giây, không bao giờ lùi.
@@ -451,6 +482,8 @@ fn tick(
         playing && *mode == Mode::Solo && keys.pressed(KeyCode::KeyT) && panel.is_empty();
     let (clock_speed, world_speed) = match clock.phase() {
         _ if !skipping => (1.0, 1.0),
+        // Tua cả đồng hồ thì có thể nhảy qua mất lúc đổi chỗ.
+        _ if clock.blackout() => (1.0, SPEED_UP_WORLD),
         Phase::Day | Phase::Dawn => (SKIP_CLOCK, 1.0),
         Phase::Dusk | Phase::Night => (1.0, SPEED_UP_WORLD),
     };
@@ -576,9 +609,9 @@ mod tests {
             (0.0, 1, Phase::Day, 90.0),
             (89.0, 1, Phase::Day, 1.0),
             (90.0, 1, Phase::Dusk, 90.0),
-            (180.0, 1, Phase::Night, 120.0),
-            (300.0, 1, Phase::Dawn, 15.0),
-            (315.0, 2, Phase::Day, 90.0),
+            (180.0, 1, Phase::Night, 128.0),
+            (308.0, 1, Phase::Dawn, 15.0),
+            (323.0, 2, Phase::Day, 90.0),
         ] {
             let now = Clock(t).now();
             assert_eq!((now.day, now.phase, now.remaining), (day, phase, remaining));

@@ -9,7 +9,7 @@ use crate::{
     clock::{Clock, Phase},
     combat::{Attack, Intent, Status, yaw_of},
     net::Server,
-    round::{HUNT_END, Role, Round, SLOTS, Stage, Table, VOTE_TIME, random},
+    round::{Role, Round, SLOTS, Stage, Table, VOTE_TIME, random},
     village::{Door, HOUSES, from_house, house_of, indoors, to_house},
 };
 
@@ -248,10 +248,8 @@ fn think(
                 .any(|other| other.wolf_form && indoors(house, other.at))
     };
     let mut residents = [0; HOUSES];
-    let mut homes = [None; SLOTS as usize];
-    for (_, avatar, _, _, _, _, bot, _) in &bots {
+    for (.., bot, _) in &bots {
         residents[bot.home] += 1;
-        homes[avatar.0 as usize] = Some(bot.home);
     }
     let phase = clock.phase();
 
@@ -274,13 +272,7 @@ fn think(
 
         let meeting = phase == Phase::Dusk && round.stage == Stage::Playing;
         let (goal, speed) = if phase == Phase::Night && is_wolf {
-            let prey = nearest(
-                others.iter().filter(|other| {
-                    // Không cắn người ngủ cùng nhà: sáng ra lộ ngay.
-                    !other.packmate && homes[other.slot as usize] != Some(bot.home)
-                }),
-                position,
-            );
+            let prey = nearest(others.iter().filter(|other| !other.packmate), position);
             match prey {
                 Some(prey) if clock.remaining() > RETREAT && !table.sated() => {
                     let shelter = house_of(prey.at);
@@ -301,16 +293,27 @@ fn think(
         } else if phase == Phase::Night {
             let wolf = nearest(others.iter().filter(|other| other.wolf_form), position);
             let danger = wolf.map_or(Vec2::splat(1000.0), |wolf| wolf.at);
-            if status.rally > 0.0 && danger.distance(position) < 18.0 {
+            // Đã vào nhà kín thì không ra được, nên ở yên đó, kể cả khi được hiệu triệu.
+            let shut_in = house_of(position).filter(|&house| safe(house));
+            if let Some(house) = shut_in {
+                residents[bot.home] -= 1;
+                residents[house] += 1;
+                bot.home = house;
+            }
+            if status.rally > 0.0 && shut_in.is_none() && danger.distance(position) < 18.0 {
                 // Được Kỵ sĩ hiệu triệu thì quay lại đánh sói.
                 if danger.distance(position) < 1.6 {
                     strike(&mut bot, danger, 0.2);
                 }
                 (reach(danger), FLEE)
             } else {
-                if !safe(bot.home) {
+                // Bị thả xuống chỗ lạ trong màn đen: chọn lại nhà gần nhất.
+                if clock.blackout() || !safe(bot.home) {
                     let refuge = (0..HOUSES)
-                        .filter(|&house| safe(house) && residents[house] < HOUSE_CAPACITY)
+                        .filter(|&house| {
+                            let room = house == bot.home || residents[house] < HOUSE_CAPACITY;
+                            safe(house) && room
+                        })
                         .min_by(|&a, &b| {
                             let distance =
                                 |house| from_house(house, Vec2::ZERO).distance_squared(position);
@@ -336,12 +339,11 @@ fn think(
                 };
                 (goal, FLEE)
             }
-        } else if meeting && clock.elapsed() < VOTE_TIME {
+        } else if meeting && (clock.elapsed() < VOTE_TIME || !round.tied.is_empty()) {
             // Đứng quanh giếng họp làng.
             let seat = Vec2::from_angle(slot as f32 * std::f32::consts::TAU / SLOTS as f32) * 5.0;
             (Goal::Open(seat), GO_HOME)
-        } else if meeting && let Some(wanted) = round.wanted.filter(|_| clock.elapsed() < HUNT_END)
-        {
+        } else if meeting && let Some(wanted) = round.wanted {
             if wanted == slot {
                 let hunter = nearest(others.iter().filter(|other| other.entity != me), position);
                 let danger = hunter.map_or(Vec2::ZERO, |hunter| hunter.at);

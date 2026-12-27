@@ -2,6 +2,8 @@
 //!
 //! Người chơi và bot đều chỉ ghi ý định vào `Intent`; từ đó trở đi luật như nhau.
 
+use std::f32::consts::TAU;
+
 use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy_replicon::prelude::*;
@@ -14,7 +16,7 @@ use crate::{
     avatar::{Aura, Avatar, Blood, Controls, Corpse, Form, Layer, Pose, name},
     clock::{Clock, Phase},
     net::{Input, News, Order, Server},
-    round::{Human, Role, Round, SLOTS, Stage, Table, tell, tell_all},
+    round::{Human, Role, Round, SLOTS, Stage, Table, random, scatter, tell, tell_all},
     sound::{Noise, Sound},
     village::{DOOR_HEALTH, Door, at_well, from_house},
 };
@@ -36,12 +38,18 @@ const TORCH_RANGE: f32 = 10.0;
 const TORCH_SLOW: f32 = 5.0;
 const VISION_TIME: f32 = 3.0;
 const LAST_SHOT_TIME: f32 = 6.0;
+/// Bắn xong thì còn đứng chừng này giây, đủ để quay mặt về phía bắn rồi mới ngã.
+const FALL_DELAY: f32 = 0.3;
+/// Bấm đánh sớm hơn lúc hết khựng chừng này giây thì vẫn được tính.
+const EARLY_STRIKE: f32 = 0.15;
 const REINFORCED_DOOR: u8 = 5;
 /// Vệt máu dày trong vài giây đầu, đủ chỉ hướng sói chạy, rồi chỉ còn vài giọt thưa.
 const BLEED_TIME: f32 = 10.0;
 const BLEED_THIN: f32 = 7.0;
 /// Vết rửa cách tâm giếng chừng này (m).
 const WASH_SPOT: f32 = 2.0;
+const SPARED: &str = "Sói chưa được săn thì cũng chưa bị đánh. Chờ hết đếm ngược đã.";
+const UNSTEADY: &str = "Chưa lấy lại thăng bằng, chờ một chút.";
 
 /// Điều nhân vật muốn làm trong khung hình này. Số thực là góc nhìn quanh trục Y.
 #[derive(Component, Default)]
@@ -102,9 +110,13 @@ impl Status {
     }
 }
 
-/// Thợ săn đã gục nhưng còn từng này giây để bắn phát cuối.
+/// Thợ săn đã gục nhưng còn được bắn phát cuối.
 #[derive(Component)]
-pub struct LastShot(pub f32);
+pub struct LastShot {
+    /// Còn từng này giây thì ngã hẳn.
+    left: f32,
+    pub fired: bool,
+}
 
 #[derive(EntityEvent)]
 pub struct Bite {
@@ -132,11 +144,13 @@ pub fn plugin(app: &mut App) {
         .add_systems(
             Update,
             (
+                hold_still,
                 walk.in_set(TnuaUserControlsSystems),
                 attack.in_set(TnuaUserControlsSystems),
                 use_skills,
                 use_tools,
                 pass_time,
+                reshuffle,
                 change_form,
             )
                 .chain()
@@ -187,6 +201,21 @@ fn listen(
     }
 }
 
+/// Sói đang bị khóa đầu đêm hoặc đầu bình minh. Nó không chống trả được nên cũng không ai hại được nó.
+fn held(clock: &Clock, form: Form) -> bool {
+    form == Form::Wolf && (clock.blackout() || clock.head_start().is_some())
+}
+
+/// Màn đen khóa tất cả, đếm ngược chỉ khóa sói. Ý định bị xóa chứ không hoãn, để không có gì nổ ra bù.
+fn hold_still(clock: Res<Clock>, round: Single<&Round>, mut avatars: Query<(&Form, &mut Intent)>) {
+    let dark = clock.blackout() && round.stage == Stage::Playing;
+    for (form, mut intent) in &mut avatars {
+        if dark || held(&clock, *form) {
+            *intent = default();
+        }
+    }
+}
+
 fn walk(
     round: Single<&Round>,
     mut avatars: Query<(
@@ -231,13 +260,23 @@ fn walk(
 fn aim(physics: &SpatialQuery, me: Entity, from: Vec3, yaw: f32, reach: f32) -> Option<Entity> {
     physics
         .cast_shape(
-            &Collider::sphere(0.35),
+            // Nhỏ hơn thân một chút, nếu không áp vào tường là chỉ đánh trúng tường.
+            &Collider::sphere(0.3),
             from,
             Quat::IDENTITY,
             forward(yaw),
-            &ShapeCastConfig::from_max_distance(reach),
-            &SpatialQueryFilter::from_mask([Layer::World, Layer::Wolf, Layer::Villager])
-                .with_excluded_entities([me]),
+            &ShapeCastConfig {
+                // Mọi người đi xuyên nhau: người đứng chồng lên mình ở phía sau không được đỡ đòn hộ.
+                ignore_origin_penetration: true,
+                ..ShapeCastConfig::from_max_distance(reach)
+            },
+            &SpatialQueryFilter::from_mask([
+                Layer::World,
+                Layer::Wolf,
+                Layer::Villager,
+                Layer::Door,
+            ])
+            .with_excluded_entities([me]),
         )
         .map(|hit| hit.entity)
 }
@@ -265,6 +304,7 @@ fn attack(
     mut commands: Commands,
 ) {
     let delta = time.delta_secs();
+    let spared = |hit| targets.get(hit).is_ok_and(|(_, form)| held(&clock, *form));
     for (me, body, status, mut intent, mut state, mut controller, last_shot, human) in &mut avatars
     {
         let mut say = |text: &str| {
@@ -275,20 +315,33 @@ fn attack(
         let strike = intent.strike.take();
         let at = body.translation;
         if let Some(mut last_shot) = last_shot {
-            last_shot.0 -= delta;
-            if let Some(yaw) = strike {
-                noises.write(Noise::Gun.at(at));
-                if let Some(hit) = aim(&physics, me, at, yaw, 40.0)
-                    && targets.contains(hit)
-                {
-                    commands.trigger(Die { victim: hit });
-                }
-                last_shot.0 = 0.0;
+            // Trong màn đen không bắn được nên cũng không tính giờ. Bắn rồi thì phải ngã trước khi đổi chỗ.
+            if last_shot.fired || !clock.blackout() {
+                last_shot.left -= delta;
             }
-            if last_shot.0 <= 0.0 {
+            if let Some(yaw) = strike.filter(|_| !last_shot.fired) {
+                let hit = aim(&physics, me, at, yaw, 40.0).filter(|&hit| targets.contains(hit));
+                if hit.is_some_and(spared) {
+                    say(SPARED);
+                } else {
+                    noises.write(Noise::Gun.at(at));
+                    if let Some(victim) = hit {
+                        commands.trigger(Die { victim });
+                    }
+                    controller.basis.desired_forward = Some(forward(yaw));
+                    *last_shot = LastShot {
+                        left: FALL_DELAY,
+                        fired: true,
+                    };
+                }
+            }
+            if last_shot.left <= 0.0 {
                 commands.trigger(Die { victim: me });
             }
             continue;
+        }
+        if matches!(*state, Attack::Recovering(left) if left <= EARLY_STRIKE) {
+            intent.strike = strike;
         }
         *state = match *state {
             Attack::Ready => {
@@ -317,7 +370,9 @@ fn attack(
                         // Chỉ được đánh sói hiện hình hoặc người bị truy nã; đánh bừa thì tự
                         // chịu đòn, và không được biết người kia có phải sói hay không.
                         let allowed = *form == Form::Wolf || round.wanted == Some(avatar.0);
-                        if allowed {
+                        if spared(victim) {
+                            say(SPARED);
+                        } else if allowed {
                             let damage = if status.rally > 0.0 { 2 } else { 1 };
                             commands.trigger(Hurt { victim, damage });
                         } else if round.wanted.is_none() && status.rally == 0.0 {
@@ -400,6 +455,7 @@ fn use_skills(
         Without<LastShot>,
     >,
     targets: Query<(&Avatar, &Role, &Transform)>,
+    forms: Query<&Form>,
     everyone: Query<(Entity, &Transform), With<Avatar>>,
     mut statuses: Query<(&mut Status, &mut Attack, &mut Aura)>,
     corpses: Query<(Entity, &Pose), With<Corpse>>,
@@ -443,7 +499,7 @@ fn use_skills(
             Role::Hunter => Some("Thợ săn không có phím Q. Khi gục bạn được bắn một phát."),
             Role::Witch if !skill_ready => Some("Bình cứu chỉ dùng được một lần cả ván."),
             _ if !skill_ready => Some("Tuyệt chiêu đã dùng, sáng mai mới có lại."),
-            _ if !calm => Some("Chưa lấy lại thăng bằng, chờ một chút."),
+            _ if !calm => Some(UNSTEADY),
             _ => None,
         };
         // Soi theo số không cần hướng nhìn.
@@ -559,6 +615,10 @@ fn use_skills(
             match aimed(yaw, 6.0) {
                 _ if *role != Role::Witch => say("Chỉ Phù thủy có bình độc.".into()),
                 _ if !poison_ready => say("Bình độc chỉ dùng được một lần cả ván.".into()),
+                _ if !calm => say(UNSTEADY.into()),
+                Some((victim, _)) if forms.get(victim).is_ok_and(|form| held(&clock, *form)) => {
+                    say(SPARED.into());
+                }
                 Some((victim, _)) => {
                     commands.trigger(Die { victim });
                     if let Ok((mut status, ..)) = statuses.get_mut(me) {
@@ -579,15 +639,19 @@ fn use_tools(
     clock: Res<Clock>,
     round: Single<&Round>,
     physics: SpatialQuery,
-    mut avatars: Query<(Entity, &Transform, &mut Intent, Option<&Human>), Without<LastShot>>,
+    mut avatars: Query<
+        (Entity, &Transform, &mut Intent, &Attack, Option<&Human>),
+        Without<LastShot>,
+    >,
     forms: Query<&Form>,
+    targets: Query<(&Transform, Option<&Human>)>,
     mut statuses: Query<&mut Status>,
     mut doors: Query<&mut Door>,
     mut noises: MessageWriter<ToClients<Sound>>,
     mut news: MessageWriter<ToClients<News>>,
     mut commands: Commands,
 ) {
-    for (me, body, mut intent, human) in &mut avatars {
+    for (me, body, mut intent, attack, human) in &mut avatars {
         let Some(yaw) = intent.tool.take() else {
             continue;
         };
@@ -600,7 +664,9 @@ fn use_tools(
             (status.tool_ready, status.bloody > 0.0)
         });
         let light = matches!(clock.phase(), Phase::Day | Phase::Dusk);
-        let result = if is_wolf_now && bloody && at_well(at.xz()) {
+        let result = if *attack != Attack::Ready {
+            Err(UNSTEADY)
+        } else if is_wolf_now && bloody && at_well(at.xz()) {
             if let Ok(mut status) = statuses.get_mut(me) {
                 status.bloody = 0.0;
             }
@@ -641,11 +707,26 @@ fn use_tools(
                 None => Err("Hãy đứng cạnh một cánh cửa để gia cố."),
             }
         } else {
-            noises.write(Noise::Fire.at(at));
-            match aim(&physics, me, at, yaw, TORCH_RANGE) {
-                Some(hit) if forms.get(hit).is_ok_and(|form| *form == Form::Wolf) => {
+            let hit = aim(&physics, me, at, yaw, TORCH_RANGE);
+            let form = hit.and_then(|hit| forms.get(hit).ok());
+            let spared = form.is_some_and(|form| held(&clock, *form));
+            if !spared {
+                noises.write(Noise::Fire.at(at));
+            }
+            match hit {
+                _ if spared => Err(SPARED),
+                Some(hit) if form == Some(&Form::Wolf) => {
                     if let Ok(mut status) = statuses.get_mut(hit) {
                         status.slow = TORCH_SLOW;
+                    }
+                    if let Ok((wolf, player)) = targets.get(hit) {
+                        // Chỉ kêu và giật mình, không mất máu.
+                        noises.write(Noise::Hurt.at(wolf.translation));
+                        if let Some(player) = player {
+                            let text =
+                                format!("Bạn trúng đuốc: chạy chậm trong {TORCH_SLOW} giây.");
+                            news.write(tell(player.0, text));
+                        }
                     }
                     Ok("Ném đuốc trúng sói, nó chậm lại!")
                 }
@@ -702,8 +783,37 @@ fn pass_time(
     }
 }
 
+/// Giữa màn đen, thả mọi người xuống chỗ ngẫu nhiên. Cả hướng mặt cũng phải ngẫu nhiên, nếu không con
+/// sói vẫn nhìn về đúng phía mà người đó vừa nhìn.
+fn reshuffle(
+    clock: Res<Clock>,
+    round: Single<&Round>,
+    mut done: Local<bool>,
+    mut bodies: Query<
+        (
+            &mut Position,
+            &mut Rotation,
+            &mut LinearVelocity,
+            &mut AngularVelocity,
+        ),
+        With<Avatar>,
+    >,
+) {
+    let now = clock.reshuffled() && round.stage == Stage::Playing;
+    if std::mem::replace(&mut *done, now) || !now {
+        return;
+    }
+    let spots = scatter(bodies.iter().count());
+    for ((mut position, mut rotation, mut speed, mut spin), at) in bodies.iter_mut().zip(spots) {
+        position.0 = Vec3::new(at.x, 1.0, at.y);
+        *rotation = Quat::from_rotation_y(random() * TAU).into();
+        speed.0 = Vec3::ZERO;
+        spin.0 = Vec3::ZERO;
+    }
+}
+
 fn change_form(clock: Res<Clock>, round: Single<&Round>, mut avatars: Query<(&Role, &mut Form)>) {
-    let night = clock.phase() == Phase::Night && round.stage == Stage::Playing;
+    let night = clock.wolves_out() && round.stage == Stage::Playing;
     for (role, mut form) in &mut avatars {
         form.set_if_neq(if night && *role == Role::Wolf {
             Form::Wolf
@@ -716,12 +826,14 @@ fn change_form(clock: Res<Clock>, round: Single<&Round>, mut avatars: Query<(&Ro
 fn on_bite(
     bite: On<Bite>,
     mut avatars: Query<(&mut Status, &mut Attack, &Transform)>,
+    dying: Query<(), With<LastShot>>,
     mut table: ResMut<Table>,
     mut noises: MessageWriter<ToClients<Sound>>,
     mut commands: Commands,
 ) {
     // Hai sói có thể vồ trúng trong cùng một khung hình, chỉ cú đầu được tính.
-    if table.sated() {
+    // Thợ săn đang gục thì đằng nào cũng chết, vồ trúng không phải là bầy đã ăn.
+    if table.sated() || dying.contains(bite.victim) {
         return;
     }
     let Ok((mut victim, _, body)) = avatars.get_mut(bite.victim) else {
@@ -777,9 +889,14 @@ fn on_hurt(
                 human.0,
                 "Bạn sắp chết! Bấm chuột trái để bắn phát cuối.".into(),
             ));
-            commands
-                .entity(hurt.victim)
-                .insert(LastShot(LAST_SHOT_TIME));
+            // Xóa cả cú bấm sớm còn nhớ, nếu không nó thành phát cuối ngoài ý muốn.
+            commands.entity(hurt.victim).insert((
+                Intent::default(),
+                LastShot {
+                    left: LAST_SHOT_TIME,
+                    fired: false,
+                },
+            ));
         }
         _ => commands.trigger(Die {
             victim: hurt.victim,
@@ -804,6 +921,9 @@ fn on_die(
         role.name()
     )));
     round.roles[avatar.0 as usize] = Some(*role);
+    // Được cứu sống cũng không lấy lại chức.
+    round.mayor = round.mayor.filter(|mayor| *mayor != avatar.0);
+    round.tied.retain(|slot| *slot != avatar.0);
     // Người chết không bỏ phiếu, và ai đã bầu người chết thì được chọn lại.
     table.votes[avatar.0 as usize] = None;
     for vote in &mut table.votes {
@@ -816,6 +936,7 @@ fn on_die(
         // Giữ lại những gì đã dùng, để được cứu sống không phải là được nạp lại.
         Status {
             health: MAX_HEALTH,
+            shield: false,
             rally: 0.0,
             slow: 0.0,
             bloody: 0.0,

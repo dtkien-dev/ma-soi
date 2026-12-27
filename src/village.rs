@@ -4,20 +4,30 @@
 use std::f32::consts::{PI, TAU};
 
 use avian3d::prelude::*;
-use bevy::{light::NotShadowCaster, mesh::VertexAttributeValues, prelude::*};
+use bevy::{
+    light::NotShadowCaster, mesh::VertexAttributeValues, platform::collections::HashMap, prelude::*,
+};
 use bevy_replicon::prelude::*;
 
 use crate::{
-    avatar::{Form, Layer},
+    avatar::{Avatar, Form, Layer, villager_layers},
     clock::{Clock, Phase},
+    combat::Intent,
     houses::{Hinge, Model, Plain, Shown, Smoke, smoke_mesh},
     nature::Canopy,
-    round::Round,
+    net::{News, Server, authority},
+    round::{Human, Role, Round, Stage, tell},
 };
 
 pub const HOUSES: usize = 8;
 pub const HOUSE_RING: f32 = 20.0;
+/// Bốn ngọn đuốc quanh giếng.
+const TORCH_RING: f32 = 11.0;
 pub const DOOR_HEALTH: u8 = 3;
+/// Sâu hơn mức này (trong hệ của nhà) thì thân người không còn chạm cánh cửa.
+const PAST_DOOR: f32 = -1.98;
+/// Giây giữa hai lần nhắc cùng một người rằng cửa không ra được.
+const DOOR_NOTICE: f32 = 20.0;
 pub const TREES: u32 = 90;
 /// Ba cách bày trong nhà và các cách bày ngoài sân; vị trí từng món nằm sẵn trong file hình.
 const ROOMS: [&str; 3] = ["Room1", "Room2", "Room3"];
@@ -67,6 +77,10 @@ pub fn plugin(app: &mut App) {
         (
             follow_server.run_if(in_state(ClientState::Connected)),
             update_doors,
+            keep_inside
+                .run_if(authority)
+                .after(Server::Think)
+                .before(Server::Act),
             light_torches,
         )
             .chain(),
@@ -104,6 +118,21 @@ pub fn at_well(point: Vec2) -> bool {
     point.length() < 3.0
 }
 
+/// Nửa cạnh ô vuông để chọn chỗ thả người, và cũng là bán kính bãi trống: bia mộ cách giếng 27 m, gốc
+/// cây gần nhất 30 m.
+pub const CLEARING: f32 = 25.0;
+
+/// Chỗ trống ngoài trời để thả người xuống: không chạm giếng, đuốc, nhà và đồ đạc quanh nhà.
+pub fn open_ground(at: Vec2) -> bool {
+    at.length() < CLEARING
+        && !at_well(at)
+        && at.abs().distance(Vec2::from_angle(TAU / 8.0) * TORCH_RING) > 1.0
+        && (0..HOUSES).all(|house| {
+            let local = to_house(house, at).abs();
+            local.x > 4.2 || local.y > 4.0
+        })
+}
+
 /// Tính cả người đang đứng trong khung cửa.
 fn in_house(house: usize, point: Vec2) -> bool {
     let local = to_house(house, point);
@@ -117,19 +146,25 @@ pub fn house_of(point: Vec2) -> Option<usize> {
     (0..HOUSES).find(|&house| in_house(house, point))
 }
 
+/// Đang đi qua cửa từ phía ngoài. Người bị cửa chặn ở phía trong đứng sâu hơn nên không tính.
+pub fn at_doorstep(house: usize, point: Vec2) -> bool {
+    let local = to_house(house, point);
+    local.x.abs() < 0.9 && (-4.0..-2.2).contains(&local.y)
+}
+
 /// Đã vào hẳn bên trong, không tính người đứng ngoài sát cửa.
 pub fn indoors(house: usize, point: Vec2) -> bool {
     in_house(house, point) && to_house(house, point).y > -2.4
 }
 
-/// Cửa đóng khi đêm xuống và được sửa lúc bình minh. Sói ở trong nhà thì mở cửa ra được.
+/// Cửa đóng giữa màn đen đầu đêm, đúng lúc mọi người bị đưa ra ngoài nên không kẹp trúng ai, và được sửa lúc bình minh. Sói ở trong nhà thì mở cửa ra được.
 fn update_doors(
     clock: Res<Clock>,
     mut commands: Commands,
     avatars: Query<(&Form, &Transform)>,
     doors: Query<(Entity, &Door, Has<ColliderDisabled>)>,
 ) {
-    let night = clock.phase() == Phase::Night;
+    let night = clock.phase() == Phase::Night && clock.wolves_out();
     for (entity, door, open) in &doors {
         let wolf_inside = avatars
             .iter()
@@ -139,6 +174,70 @@ fn update_doors(
             commands.entity(entity).insert(ColliderDisabled);
         } else if !should_open && open {
             commands.entity(entity).remove::<ColliderDisabled>();
+        }
+    }
+}
+
+/// Dân vào nhà đóng cửa lúc nào cũng được, nhưng vào rồi thì không ra được. Người còn chạm cánh cửa thì
+/// chưa bật va chạm, nếu không cửa sẽ hất văng họ; chỉ bỏ phần đi ra trong hướng đi của họ.
+fn keep_inside(
+    clock: Res<Clock>,
+    round: Single<&Round>,
+    doors: Query<(&Door, Has<ColliderDisabled>)>,
+    mut people: Query<(
+        Entity,
+        &Avatar,
+        &Role,
+        &Position,
+        &mut Intent,
+        Option<&Human>,
+        &CollisionLayers,
+    )>,
+    mut told: Local<HashMap<u8, f32>>,
+    mut news: MessageWriter<ToClients<News>>,
+    mut commands: Commands,
+) {
+    // Ván mới đếm giờ lại từ đầu, ghế cũ có thể là người khác.
+    if round.stage == Stage::Lobby {
+        told.clear();
+    }
+    for (entity, avatar, role, at, mut intent, human, layers) in &mut people {
+        // Sói luôn bị cửa chặn, và chỉ có hình người khi cửa mở nên không lộ gì.
+        if *role == Role::Wolf {
+            continue;
+        }
+        let at = at.xz();
+        let shut = doors
+            .iter()
+            .filter(|(_, open)| !open)
+            .map(|(door, _)| door.house)
+            .find(|&house| indoors(house, at));
+        let spot = shut.map(|house| to_house(house, at));
+        // Đã bị cửa chặn thì cứ chặn tiếp, để đà chạy không đẩy họ lún qua mốc rồi lọt ra.
+        let barred = *layers == villager_layers(true);
+        let wanted = villager_layers(spot.is_some_and(|spot| barred || spot.y > PAST_DOOR));
+        if *layers != wanted {
+            commands.entity(entity).insert(wanted);
+        }
+        let (Some(house), Some(spot)) = (shut, spot) else {
+            continue;
+        };
+        let out = from_house(house, Vec2::NEG_Y) - from_house(house, Vec2::ZERO);
+        let leaving = intent.direction.dot(out);
+        if leaving <= 0.0 || spot.x.abs() > 0.8 || spot.y > -1.8 {
+            continue;
+        }
+        intent.direction -= out * leaving;
+        let quiet = |last: &f32| (clock.0 - last).abs() > DOOR_NOTICE;
+        if let Some(human) = human
+            && leaving > 0.3
+            && told.get(&avatar.0).is_none_or(quiet)
+        {
+            told.insert(avatar.0, clock.0);
+            news.write(tell(
+                human.0,
+                "Cửa đã cài then, tới sáng mới ra được.".into(),
+            ));
         }
     }
 }
@@ -383,7 +482,7 @@ fn setup(
                     },
                     Transform::from_xyz(0.0, 1.2, -2.4),
                     Collider::cuboid(1.6, 2.4, 0.15),
-                    CollisionLayers::new(Layer::Door, Layer::Wolf),
+                    CollisionLayers::new(Layer::Door, [Layer::Wolf, Layer::Villager]),
                 ));
                 house
                     .spawn((
@@ -420,7 +519,7 @@ fn setup(
 
     for i in 0..4 {
         let angle = (i as f32 + 0.5) * TAU / 4.0;
-        let at = Vec3::new(angle.sin() * 11.0, 0.0, angle.cos() * 11.0);
+        let at = Vec3::new(angle.sin(), 0.0, angle.cos()) * TORCH_RING;
         commands.spawn((
             Model("Torch"),
             Transform::from_translation(at),

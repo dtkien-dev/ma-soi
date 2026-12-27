@@ -59,20 +59,24 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
                 "30 giây đầu của hoàng hôn để bỏ phiếu. Phiếu kín: bạn chỉ thấy tổng số phiếu của từng người.",
             ),
             (
+                "Trưởng làng",
+                "Bốc thăm công khai đầu ván, có thể trúng cả sói. Hòa từ 2 phiếu mỗi người thì Trưởng làng có 10 giây để chọn ai trong nhóm hòa bị truy nã. Trưởng làng chết thì làng bốc người khác.",
+            ),
+            (
                 "Truy nã",
-                "Người nhiều phiếu nhất bị cả làng đuổi đánh trong 35 giây. Cần ít nhất 3 phiếu và không hòa; khi chỉ còn 3 người thì 2 phiếu là đủ.",
+                "Người nhiều phiếu nhất bị cả làng đuổi đánh trong 35 giây. Dẫn đầu một mình thì cần ít nhất 3 phiếu; khi chỉ còn 3 người thì 2 phiếu là đủ.",
             ),
             (
                 "Về nhà",
-                "25 giây cuối của hoàng hôn. Đêm xuống cửa mới đóng, và cửa chỉ chặn được sói.",
+                "25 giây cuối của hoàng hôn (15 giây nếu Trưởng làng chọn trễ), kịp gia cố thêm một cánh cửa. Đêm xuống cửa mới đóng: ai cũng vào được trừ sói.",
             ),
             (
                 "Ban đêm",
-                "120 giây. Sói hiện hình đi săn, cả bầy chỉ cắn chết được một người. Cắn xong thì trời sắp sáng.",
+                "128 giây. Màn đen 3 giây đưa mọi người tới chỗ ngẫu nhiên, rồi sói bị giữ chân 5 giây cho dân chạy vào nhà. Đã vào thì tới sáng mới ra được, trừ khi cửa vỡ. Cả bầy chỉ cắn chết được một người, cắn xong thì trời sắp sáng.",
             ),
             (
                 "Bình minh",
-                "15 giây. Sói về hình người, cửa hỏng được sửa, mọi khiên đều tan.",
+                "15 giây. Màn đen 3 giây lại đổi chỗ mọi người, sói về hình người. Cửa hỏng được sửa, mọi khiên đều tan.",
             ),
         ],
     ),
@@ -81,7 +85,7 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
         &[
             (
                 "Ma sói",
-                "Đêm hóa sói: vồ chết người, phá cửa bằng 3 cú. Vồ trượt thì choáng 2 giây.",
+                "Đêm hóa sói: vồ chết người, phá cửa bằng 3 cú. Vồ trượt thì choáng 2 giây. Trong 5 giây đếm ngược đầu đêm, sói không bị thương.",
             ),
             (
                 "Kỵ sĩ",
@@ -134,7 +138,7 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
             ),
             (
                 "1 đến 8",
-                "Bỏ phiếu lúc họp làng, tố cáo vào lúc khác. Ban đêm chỉ Tiên tri dùng: soi người mang số đó.",
+                "Bỏ phiếu lúc họp làng, tố cáo vào lúc khác. Hòa phiếu: Trưởng làng chọn. Ban đêm chỉ Tiên tri dùng: soi người mang số đó.",
             ),
             ("Enter", "Bỏ qua ban ngày. Hết ván thì sang ván mới."),
             ("Giữ T", "Tua nhanh, chỉ khi chơi một mình."),
@@ -163,7 +167,7 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
             ),
             (
                 "Cánh cửa",
-                "Gia cố rồi thì chịu 5 cú vồ thay vì 3. Vết cào trên cửa nghĩa là sói đã thử vào.",
+                "Gia cố rồi thì chịu 5 cú vồ thay vì 3. Vết cào trên cửa nghĩa là sói đã thử vào. Cửa đóng cũng chặn đòn đánh, đuốc và chiêu phải nhắm của dân.",
             ),
             (
                 "Ngọn đuốc",
@@ -225,13 +229,13 @@ fn tip(role: Option<Role>, phase: Phase) -> &'static str {
             "Hãy đi lại, trò chuyện như một người dân và tránh xa cái xác. Hình người của bạn không khác gì ai."
         }
         (Some(Role::Wolf), Phase::Dusk) => {
-            "Dồn phiếu vào một người vô tội. Đủ phiếu và không hòa, cả làng sẽ đuổi đánh người đó."
+            "Dồn phiếu vào một người vô tội. Đủ phiếu là cả làng đuổi đánh người đó; hòa thì Trưởng làng chọn."
         }
         (Some(Role::Wolf), Phase::Night) => {
             "Rình người đi lẻ, hoặc phá cửa vào nhà. Nhắm cho chắc: vồ trượt là choáng 2 giây."
         }
         (Some(Role::Wolf), Phase::Dawn) => {
-            "Bạn đã về hình người. Tránh xa mọi cái xác và vệt máu, rồi trà trộn vào dân làng."
+            "Bạn đã về hình người ở một chỗ khác, không ai biết bạn vừa ở đâu. Cứ trà trộn vào dân làng."
         }
         (Some(Role::Knight), Phase::Day) => {
             "Giữ tiếng hiệu triệu cho đêm hoặc lúc truy nã. Dùng bây giờ chỉ làm lộ vai của bạn."
@@ -258,7 +262,7 @@ fn tip(role: Option<Role>, phase: Phase) -> &'static str {
             "Sói đã về hình người. Nếu đã soi trúng một con, hãy tìm nó và để mắt suốt ngày."
         }
         (Some(Role::Guard), Phase::Day) => {
-            "Hoàng hôn mới trao khiên được. Hãy đoán xem đêm nay sói nhắm ai và nhớ chỗ người đó."
+            "Hoàng hôn mới trao khiên được. Hãy đoán xem đêm nay sói nhắm ai và nhớ màu áo người đó."
         }
         (Some(Role::Guard), Phase::Dusk) => {
             "Khiên trao từ lúc này giữ tới bình minh. Nhìn vào một người để che họ, nhìn chỗ trống để che mình."
@@ -276,7 +280,7 @@ fn tip(role: Option<Role>, phase: Phase) -> &'static str {
             "Bình độc giết ngay, không cần làng đồng ý. Nhưng giết nhầm người tốt là giúp bầy sói."
         }
         (Some(Role::Witch), Phase::Night) => {
-            "Ai gục cũng còn cứu được, không cần vội: xác nằm lại tới hết ván. Chờ sói đi rồi hãy tới."
+            "Ai gục cũng còn cứu được, không cần vội: xác nằm lại tới hết ván. Đang ở trong nhà thì chờ sáng hãy tới."
         }
         (Some(Role::Witch), Phase::Dawn) => {
             "Sói đã về hình người và hết vồ được. Muốn cứu ai thì đây là lúc an toàn để tới bên xác."
@@ -291,19 +295,19 @@ fn tip(role: Option<Role>, phase: Phase) -> &'static str {
             "Nếu bị cắn, bạn không đi được nữa nhưng còn 6 giây để bắn. Con sói vẫn đang ở rất gần."
         }
         (Some(Role::Hunter), Phase::Dawn) => {
-            "Xem đêm qua có ai chết không và ai đang ở gần vệt máu, rồi chọn kẻ bạn sẽ nhắm tới."
+            "Xem đêm qua có ai chết không và vệt máu dẫn về đâu, rồi chọn kẻ bạn sẽ nhắm tới."
         }
         (Some(Role::Villager), Phase::Day) => {
             "Nếu đêm qua có người chết, hãy theo vệt máu xem sói chạy về đâu. Hoàng hôn xuống là mất dấu."
         }
         (Some(Role::Villager), Phase::Dusk) => {
-            "Bầu cho kẻ bạn ngờ nhất. Hai người ngang phiếu là hòa, và không ai bị truy nã cả."
+            "Bầu cho kẻ bạn ngờ nhất. Hai người ngang phiếu nhất là hòa, khi đó Trưởng làng chọn một người."
         }
         (Some(Role::Villager), Phase::Night) => {
-            "Ở trong nhà và lùi xa cửa. Cửa chỉ chặn sói, bạn vẫn chạy ra được khi nó phá vào."
+            "Chạy vào nhà rồi lùi xa cửa. Vào rồi thì tới sáng mới ra được, trừ khi sói phá vỡ cửa."
         }
         (Some(Role::Villager), Phase::Dawn) => {
-            "Sói đã về hình người. Nếu đêm qua có máu đổ, ai đang ở gần vệt máu rất đáng ngờ."
+            "Ai cũng vừa bị đổi chỗ, nên đứng gần vệt máu chưa phải là sói. Hãy xem vệt máu dẫn về đâu."
         }
         (None, Phase::Day) => {
             "Bạn là hồn ma của làng. Cứ theo dõi người sống và đoán xem ai là kẻ giấu mặt."
@@ -353,13 +357,23 @@ fn advice(you: &You, round: &Round, clock: &Clock) -> Option<(&'static str, &'st
                 },
             ));
         }
+        if !round.tied.is_empty() {
+            return Some((
+                "Hòa phiếu",
+                if round.mayor == you.slot {
+                    "Bạn là Trưởng làng: bấm số của một người đang hòa. Hết giờ mà chưa chọn thì không ai bị truy nã."
+                } else {
+                    "Chỉ Trưởng làng được chọn ai bị truy nã. Hãy nhớ người đó chọn ai: Trưởng làng cũng có thể là sói."
+                },
+            ));
+        }
         if clock.elapsed() >= VOTE_TIME {
             return Some((
                 "Về nhà",
                 if wolf {
-                    "Hãy vào nhà như mọi người. Đừng cắn người ngủ cùng nhà, sáng ra lộ ngay."
+                    "Cứ đi lại như mọi người. Bạn chỉ hóa sói trong màn đen, khi ai cũng đã bị đổi chỗ, nên không ai thấy."
                 } else {
-                    "Vào nhà trước khi trời tối, và nhìn kỹ ai vào cùng. Sói đã ở bên trong thì cửa không cứu được bạn."
+                    "Đêm xuống ai cũng bị đưa tới chỗ khác, kể cả người trong nhà. Khi hết màn đen, bạn có 5 giây để chạy."
                 },
             ));
         }
@@ -377,7 +391,7 @@ fn advice(you: &You, round: &Round, clock: &Clock) -> Option<(&'static str, &'st
         (Role::Wolf, Phase::Night) if clock.remaining() <= AFTER_FEAST => {
             return Some((
                 "Sắp sáng",
-                "Tìm chỗ khuất mà về hình người, cách xa cái xác và vệt máu.",
+                "Không cần tìm chỗ nấp: màn đen đưa bạn tới chỗ khác rồi bạn mới về hình người.",
             ));
         }
         (Role::Knight, Phase::Night) if !skill => {
@@ -387,7 +401,7 @@ fn advice(you: &You, round: &Round, clock: &Clock) -> Option<(&'static str, &'st
             "Khiên đã vỡ, cú vồ sau là chết. Lùi vào nhà, hoặc hiệu triệu nếu có người ở gần."
         }
         (Role::Seer, Phase::Night) if !skill => {
-            "Kết quả đã ghi trong danh sách, chỉ bạn thấy. Ánh tím có thể đã làm lộ chỗ bạn, nên đổi chỗ trốn."
+            "Kết quả đã ghi trong danh sách, chỉ bạn thấy. Ánh tím có thể đã làm lộ chỗ bạn: lùi xa cửa."
         }
         (Role::Guard, Phase::Night) if !skill => {
             "Khiên đã trao và chỉ đỡ một cú vồ. Giờ hãy lo cho mình: vào nhà và lùi xa cửa."
@@ -692,7 +706,7 @@ mod tests {
         Role::Hunter,
     ];
     /// Một ngày, hoàng hôn, đêm và bình minh của ngày thứ hai.
-    const PHASES: [f32; 4] = [316.0, 406.0, 496.0, 616.0];
+    const PHASES: [f32; 4] = [324.0, 414.0, 504.0, 632.0];
 
     fn playing() -> Round {
         Round {
@@ -753,6 +767,14 @@ mod tests {
             assert_eq!(read(&you(role), &hunt(0), hunting).0, "Bạn bị truy nã");
             assert_eq!(read(&you(role), &hunt(3), hunting).0, "Truy nã");
             assert_eq!(read(&you(role), &playing(), hunting).0, "Về nhà");
+            let tie = |mayor| Round {
+                mayor: Some(mayor),
+                tied: vec![0, 3],
+                ..playing()
+            };
+            let (mine, theirs) = (tie(0), tie(3));
+            assert!(read(&you(role), &mine, hunting).1.contains("bấm số"));
+            assert!(!read(&you(role), &theirs, hunting).1.contains("bấm số"));
         }
         let shot = You {
             last_shot: true,

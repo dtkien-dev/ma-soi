@@ -95,6 +95,8 @@ struct Gait {
     /// Còn được coi là đang bay trong bao lâu.
     air: f32,
     act: Option<Act>,
+    /// Cú đấm kế tiếp dùng tay phải.
+    right: bool,
 }
 
 /// Động tác diễn một lần rồi thôi.
@@ -103,17 +105,32 @@ struct Act {
     clip: &'static str,
     rate: f32,
     left: f32,
+    /// Bắt đầu từ giây này của clip.
+    from: f32,
 }
 
 impl Act {
-    const JAB: Self = Self::new("Punch_Jab", 1.5, 0.5);
-    const CROSS: Self = Self::new("Punch_Cross", 1.8, 0.5);
+    // Đòn có hiệu lực ngay khi bấm nên bỏ đoạn tay còn đứng yên ở đầu clip.
+    // Diễn lâu hơn lúc khựng một chút, nếu không giữa hai cú liền nhau chen vào dáng đứng và tay vươn chậm.
+    const JAB: Self = Self {
+        from: 0.1,
+        ..Self::new("Punch_Jab", 1.5, 0.55)
+    };
+    const CROSS: Self = Self {
+        from: 0.17,
+        ..Self::new("Punch_Cross", 1.8, 0.55)
+    };
     const FLINCH: Self = Self::new("Hit_Chest", 1.0, 0.33);
-    const POUNCE: Self = Self::new("Attack", 1.6, 0.75);
+    const POUNCE: Self = Self::new("Attack", 1.6, 0.55);
     const WOLF_FLINCH: Self = Self::new("Idle_HitReact_Left", 1.0, 0.5);
 
     const fn new(clip: &'static str, rate: f32, left: f32) -> Self {
-        Self { clip, rate, left }
+        Self {
+            clip,
+            rate,
+            left,
+            from: 0.0,
+        }
     }
 }
 
@@ -123,6 +140,8 @@ const STRIDES: [&str; 3] = ["Walk_Loop", "Jog_Fwd_Loop", "Sprint_Loop"];
 const DEATH: &str = "Death01";
 const HEAD: &str = "Head";
 const FADE: Duration = Duration::from_millis(150);
+/// Cú đấm nhanh hơn `FADE` nên phải vào nhanh, nếu không tay chưa kịp vươn đã thu về.
+const SNAP: Duration = Duration::from_millis(50);
 
 /// Vị trí trong `FILES`. Hình người chỉ phụ thuộc ghế, nếu phụ thuộc vai thì sẽ lộ sói.
 fn model(slot: u8, form: Form) -> usize {
@@ -164,7 +183,7 @@ pub enum Layer {
     World,
     Wolf,
     Villager,
-    /// Cửa chỉ chặn sói, dân làng mở cửa đi qua được.
+    /// Cửa chặn sói ở cả hai phía, chặn dân ở phía trong, xem `keep_inside`.
     Door,
 }
 
@@ -263,13 +282,22 @@ pub fn report_missing<A: Asset>(
     }
 }
 
+/// `barred`: cửa cũng chặn người này.
+pub fn villager_layers(barred: bool) -> CollisionLayers {
+    if barred {
+        CollisionLayers::new(Layer::Villager, [Layer::World, Layer::Door])
+    } else {
+        CollisionLayers::new(Layer::Villager, Layer::World)
+    }
+}
+
 /// Thân vật lý, chỉ server có.
 pub fn body(configs: &mut Assets<ControlsConfig>, wolf: bool) -> impl Bundle {
     // Mọi người đi xuyên qua nhau, nếu không va chạm sẽ làm lộ ai là sói.
     let layers = if wolf {
         CollisionLayers::new(Layer::Wolf, [Layer::World, Layer::Door])
     } else {
-        CollisionLayers::new(Layer::Villager, Layer::World)
+        villager_layers(false)
     };
     (
         RigidBody::Dynamic,
@@ -608,8 +636,10 @@ fn animate(
         };
         gait.act = Some(match (sound.noise, gait.act) {
             // Hai cú liền nhau phải khác clip thì cú sau mới được diễn từ đầu.
-            (Noise::Punch, Some(act)) if act.clip == Act::JAB.clip => Act::CROSS,
-            (Noise::Punch, _) => Act::JAB,
+            (Noise::Punch, _) => {
+                gait.right = !gait.right;
+                if gait.right { Act::JAB } else { Act::CROSS }
+            }
             (Noise::Growl, _) => Act::POUNCE,
             // Đang ra đòn thì không khựng lại, nếu không đánh nhầm sẽ không thấy cú đấm.
             (_, Some(act)) => act,
@@ -667,7 +697,10 @@ fn animate(
                     Some(player.animation(old)?.seek_time() / old_length * length)
                 });
             doll.clip = clip;
-            let playing = transitions.play(&mut player, node, FADE);
+            let from = state.act.map_or(0.0, |act| act.from);
+            let fade = if from > 0.0 { SNAP } else { FADE };
+            let playing = transitions.play(&mut player, node, fade);
+            playing.seek_to(from);
             if state.act.is_none() {
                 playing.repeat();
             }
@@ -719,7 +752,7 @@ mod tests {
         let puncher = spawn(0, 0.0, Form::Human);
         let bystander = spawn(1, 1.2, Form::Human);
         let wolf = spawn(2, 0.3, Form::Wolf);
-        let mut hear = |noise: Noise, x| {
+        let hear = |app: &mut App, noise: Noise, x| {
             app.world_mut()
                 .write_message(noise.at(Vec3::new(x, 1.0, 0.0)).message);
             app.update();
@@ -729,15 +762,29 @@ mod tests {
             })
         };
         // Sói đứng sát bên nhưng tiếng đấm chỉ có thể của người.
-        assert_eq!(hear(Noise::Punch, 0.2), [Some("Punch_Jab"), None, None]);
-        assert_eq!(hear(Noise::Punch, 0.0), [Some("Punch_Cross"), None, None]);
+        assert_eq!(
+            hear(&mut app, Noise::Punch, 0.2),
+            [Some("Punch_Jab"), None, None]
+        );
+        assert_eq!(
+            hear(&mut app, Noise::Punch, 0.0),
+            [Some("Punch_Cross"), None, None]
+        );
+        // Đòn trước đã diễn xong rồi mới đấm tiếp thì vẫn phải đổi tay.
+        for clip in ["Punch_Jab", "Punch_Cross"] {
+            app.world_mut().get_mut::<Gait>(puncher).unwrap().act = None;
+            assert_eq!(hear(&mut app, Noise::Punch, 0.0), [Some(clip), None, None]);
+        }
         // Đánh nhầm thì tự đau, nhưng vẫn phải thấy cú đấm.
-        assert_eq!(hear(Noise::Hurt, 0.0), [Some("Punch_Cross"), None, None]);
-        let all = hear(Noise::Growl, 0.0);
+        assert_eq!(
+            hear(&mut app, Noise::Hurt, 0.0),
+            [Some("Punch_Cross"), None, None]
+        );
+        let all = hear(&mut app, Noise::Growl, 0.0);
         assert_eq!(all, [Some("Punch_Cross"), None, Some("Attack")]);
         // Người trúng đòn đã chết nên không còn ai ở đó, người đứng gần không được giật theo.
-        assert_eq!(hear(Noise::Hurt, 2.0), all);
-        assert_eq!(hear(Noise::Hurt, 1.3)[1], Some("Hit_Chest"));
+        assert_eq!(hear(&mut app, Noise::Hurt, 2.0), all);
+        assert_eq!(hear(&mut app, Noise::Hurt, 1.3)[1], Some("Hit_Chest"));
     }
 
     #[test]

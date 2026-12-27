@@ -14,7 +14,7 @@ use crate::{
     combat::{Attack, Intent, LastShot, MAX_HEALTH, Status},
     net::{Mode, News, Order, Server, You},
     sound::{Noise, Sound},
-    village::{DOOR_HEALTH, Door, HOUSES},
+    village::{CLEARING, DOOR_HEALTH, Door, HOUSES, open_ground},
 };
 
 pub const SLOTS: u8 = 8;
@@ -26,12 +26,23 @@ const KILLS_PER_NIGHT: u32 = 1;
 pub const AFTER_FEAST: f32 = 20.0;
 /// Hoàng hôn 90 giây: họp làng, truy nã, rồi còn lại để về nhà.
 pub const VOTE_TIME: f32 = 30.0;
+/// Hòa phiếu thì Trưởng làng được chọn tới lúc này.
+pub const CHOICE_END: f32 = 40.0;
+/// Trưởng làng chọn trễ bao nhiêu thì truy nã cũng hết trễ bấy nhiêu.
 pub const HUNT_END: f32 = 65.0;
+/// Giây thứ mấy của buổi họp thì bot Trưởng làng chọn, để người xem kịp thấy ai đang hòa.
+const BOT_CHOICE: f32 = VOTE_TIME + 4.0;
+/// Hết giờ bỏ phiếu hoặc giờ chọn thì chừng này giây sau phím số vẫn chưa phải là tố cáo.
+const LATE_VOTE: f32 = 2.0;
 /// Đủ từng này phiếu là truy nã được, dù chưa quá nửa làng.
 const VOTES_NEEDED: usize = 3;
+/// Hòa thì Trưởng làng còn phải chọn nữa, nên mỗi người chỉ cần từng này phiếu.
+const TIE_VOTES: usize = 2;
 /// Người bị truy nã được thêm máu để còn cơ hội chạy.
 const WANTED_HEALTH: u8 = 9;
 const OVER_TIME: f32 = 15.0;
+/// Đầu đêm hai người bất kỳ được thả cách nhau ít nhất chừng này (m).
+pub const ELBOW_ROOM: f32 = 7.0;
 
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -89,6 +100,10 @@ pub struct Round {
     /// Tổng số phiếu của từng ghế. Phiếu kín nên ai bầu ai chỉ nằm trong `Table`.
     pub votes: [u8; SLOTS as usize],
     pub wanted: Option<u8>,
+    /// Chức công khai, bốc thăm không kể vai nên có thể là sói.
+    pub mayor: Option<u8>,
+    /// Những người hòa phiếu đang chờ Trưởng làng chọn; trống là không phải chờ ai.
+    pub tied: Vec<u8>,
     /// Vai đã lộ: người chết, hoặc tất cả khi hết ván.
     pub roles: [Option<Role>; SLOTS as usize],
 }
@@ -109,6 +124,10 @@ pub struct Table {
     pub kills: u32,
     ready: Vec<ClientId>,
     over_left: f32,
+    /// Giây thứ mấy của hoàng hôn thì hết truy nã.
+    hunt_end: f32,
+    /// Giây thứ mấy của hoàng hôn thì phím số hết là lá phiếu hoặc lựa chọn của Trưởng làng.
+    closed: f32,
     phase: Option<Phase>,
     /// Ghế nào bỏ phiếu cho ghế nào.
     pub votes: [Option<u8>; SLOTS as usize],
@@ -149,8 +168,10 @@ pub fn plugin(app: &mut App) {
             (
                 hear_orders,
                 run_stage,
+                elect,
                 change_phase,
                 bots_vote,
+                bot_mayor,
                 judge,
                 publish,
                 inform,
@@ -195,6 +216,21 @@ fn pick<T>(items: impl Iterator<Item = T>) -> Option<T> {
     items.into_iter().next()
 }
 
+/// Các chỗ trống ngẫu nhiên, cách xa nhau. Bãi trống rộng gần 1.400 m², bảy người chỉ chiếm chưa tới
+/// 1.100 m² nên luôn tìm được chỗ cho người thứ tám.
+pub fn scatter(count: usize) -> Vec<Vec2> {
+    let mut spots: Vec<Vec2> = vec![];
+    while spots.len() < count {
+        let at = (Vec2::new(random(), random()) * 2.0 - 1.0) * CLEARING;
+        if open_ground(at) && spots.iter().all(|spot| spot.distance(at) > ELBOW_ROOM) {
+            spots.push(at);
+        }
+    }
+    // Chỗ chọn sau phải né chỗ chọn trước, nên thứ tự cũng không được nói lên điều gì.
+    shuffle(&mut spots);
+    spots
+}
+
 fn open_table(mut commands: Commands, mut table: ResMut<Table>) {
     table.seats.insert(0, ClientId::Server);
     commands.spawn((Replicated, Round::default()));
@@ -231,6 +267,7 @@ fn spawn_avatar(
     status: Status,
     human: Option<Human>,
     at: Vec2,
+    yaw: f32,
 ) {
     let mut avatar = commands.spawn((
         Replicated,
@@ -239,7 +276,7 @@ fn spawn_avatar(
         status,
         Intent::default(),
         Attack::default(),
-        Transform::from_xyz(at.x, 1.0, at.y),
+        Transform::from_xyz(at.x, 1.0, at.y).with_rotation(Quat::from_rotation_y(yaw)),
         body(configs, role == Role::Wolf),
     ));
     match human {
@@ -251,7 +288,7 @@ fn spawn_avatar(
 fn hear_orders(
     mut orders: MessageReader<FromClient<Order>>,
     clock: Res<Clock>,
-    round: Single<&Round>,
+    mut round: Single<&mut Round>,
     mut table: ResMut<Table>,
     avatars: Query<(&Avatar, &Transform, Option<&Human>, &Role)>,
     mut news: MessageWriter<ToClients<News>>,
@@ -267,10 +304,24 @@ fn hear_orders(
         match (*message, me) {
             (Order::Vote(target), _) if target < SLOTS && round.stage == Stage::Playing => {
                 let voting = clock.phase() == Phase::Dusk && clock.elapsed() < VOTE_TIME;
+                let late = clock.elapsed() - table.closed;
+                let late = clock.phase() == Phase::Dusk && (0.0..LATE_VOTE).contains(&late);
                 let refusal = match me {
                     None => "Bạn không còn trong ván nên không bỏ phiếu được.".into(),
                     // Tiên tri đang soi, `use_skills` lo và tự trả lời.
                     Some(_) if night && body.is_some_and(|body| *body.3 == Role::Seer) => continue,
+                    Some(me) if !round.tied.is_empty() => {
+                        if round.mayor != Some(me) {
+                            "Đang hòa phiếu, chỉ Trưởng làng được chọn.".into()
+                        } else if !round.tied.contains(&target) {
+                            format!("{} không nằm trong những người hòa phiếu.", name(target))
+                        } else {
+                            // Còn đúng một người thì `judge` truy nã ngay.
+                            round.tied = vec![target];
+                            continue;
+                        }
+                    }
+                    Some(_) if late => "Đã hết giờ bỏ phiếu.".into(),
                     Some(_) if !avatars.iter().any(|(avatar, ..)| avatar.0 == target) => {
                         format!("{} đã chết, hãy chọn người khác.", name(target))
                     }
@@ -278,7 +329,7 @@ fn hear_orders(
                         table.votes[me as usize] = Some(target);
                         continue;
                     }
-                    Some(_) if night => "Ban đêm không tố cáo được.".into(),
+                    Some(_) if night || clock.blackout() => "Ban đêm không tố cáo được.".into(),
                     Some(me) if me == target => "Không thể tự tố cáo mình.".into(),
                     Some(me) => {
                         news.write(tell_all(format!(
@@ -291,7 +342,7 @@ fn hear_orders(
                 };
                 news.write(tell(*client_id, refusal));
             }
-            (Order::Haunt(target), None) => {
+            (Order::Haunt(target), None) if !clock.blackout() => {
                 if let Some((_, body, ..)) = avatars.iter().find(|(avatar, ..)| avatar.0 == target)
                 {
                     noises.write(Noise::Ghost.at(body.translation));
@@ -342,7 +393,16 @@ fn run_stage(
             let role = roles.map_or(Role::Villager, |roles| roles[slot as usize]);
             let at = stroll_point(slot, 0);
             let status = Status::new(role);
-            spawn_avatar(&mut commands, &mut configs, slot, role, status, human, at);
+            spawn_avatar(
+                &mut commands,
+                &mut configs,
+                slot,
+                role,
+                status,
+                human,
+                at,
+                0.0,
+            );
         }
     };
     let mut slots: Vec<u8> = (0..SLOTS).collect();
@@ -378,6 +438,7 @@ fn run_stage(
                     round.roles[avatar.0 as usize] = Some(*role);
                 }
                 round.wanted = None;
+                round.tied.clear();
                 round.stage = Stage::Over {
                     village_won: wolves == 0,
                 };
@@ -407,6 +468,24 @@ fn run_stage(
                 **round = Round::default();
             }
         }
+    }
+}
+
+/// Bốc Trưởng làng đầu ván và mỗi khi người cũ chết (`on_die` bỏ trống chức).
+fn elect(
+    mut round: Single<&mut Round>,
+    avatars: Query<&Avatar>,
+    mut news: MessageWriter<ToClients<News>>,
+) {
+    if round.stage != Stage::Playing || round.mayor.is_some() {
+        return;
+    }
+    if let Some(mayor) = pick(avatars.iter().map(|avatar| avatar.0)) {
+        round.mayor = Some(mayor);
+        news.write(tell_all(format!(
+            "Làng bốc thăm: {} làm Trưởng làng.",
+            name(mayor)
+        )));
     }
 }
 
@@ -448,6 +527,7 @@ fn change_phase(
                 commands.entity(mark).despawn();
             }
             table.votes = default();
+            table.closed = VOTE_TIME;
             table.kills = 0;
             noises.write(Noise::Bell.everywhere());
             news.write(tell_all("Họp làng! Bấm số 1-8 để bỏ phiếu.".into()));
@@ -471,8 +551,9 @@ fn change_phase(
             noises.write(Noise::Rooster.everywhere());
             for (_, mut status, _) in &mut bodies {
                 status.shield = false;
-                // Về hình người mà còn nhỏ máu thì ai nhìn cũng biết là sói.
+                // Về hình người mà còn nhỏ máu hay chạy chậm vì đuốc thì ai nhìn cũng biết là sói.
                 status.bloody = 0.0;
+                status.slow = 0.0;
             }
             for mut door in &mut doors {
                 door.health = DOOR_HEALTH;
@@ -522,6 +603,36 @@ fn bots_vote(
     }
 }
 
+fn bot_mayor(
+    clock: Res<Clock>,
+    mut round: Single<&mut Round>,
+    table: Res<Table>,
+    bots: Query<(&Avatar, &Role), With<Bot>>,
+    avatars: Query<(&Avatar, &Role)>,
+) {
+    if round.tied.is_empty() || clock.elapsed() < BOT_CHOICE {
+        return;
+    }
+    let Some((me, role)) = bots
+        .iter()
+        .find(|(avatar, _)| Some(avatar.0) == round.mayor)
+    else {
+        return;
+    };
+    let mate = |slot: u8| {
+        *role == Role::Wolf
+            && avatars
+                .iter()
+                .any(|(avatar, other)| avatar.0 == slot && *other == Role::Wolf)
+    };
+    let others = |slot: &u8| *slot != me.0 && !mate(*slot);
+    let choice = table.votes[me.0 as usize]
+        .filter(|slot| round.tied.contains(slot) && others(slot))
+        .or_else(|| pick(round.tied.iter().copied().filter(others)))
+        .or_else(|| pick(round.tied.iter().copied()));
+    round.tied = choice.into_iter().collect();
+}
+
 fn tally(votes: &[Option<u8>]) -> [u8; SLOTS as usize] {
     let mut counts = [0; SLOTS as usize];
     for vote in votes.iter().flatten() {
@@ -530,20 +641,28 @@ fn tally(votes: &[Option<u8>]) -> [u8; SLOTS as usize] {
     counts
 }
 
-/// Người nhiều phiếu nhất, nếu đủ phiếu và không hòa. Làng còn ít người thì chỉ cần quá nửa,
+/// Những người cùng nhiều phiếu nhất, trống nếu không đủ phiếu. Làng còn ít người thì chỉ cần quá nửa,
 /// nếu không hai người dân cuối cùng chẳng bao giờ truy nã được con sói còn lại.
-fn verdict(votes: &[Option<u8>], alive: usize) -> Option<u8> {
+fn leaders(votes: &[Option<u8>], alive: usize) -> Vec<u8> {
     let counts = tally(votes);
-    let most = *counts.iter().max()?;
-    let mut leaders = (0..SLOTS).filter(|slot| counts[*slot as usize] == most);
-    let first = leaders.next()?;
-    (usize::from(most) >= VOTES_NEEDED.min(alive / 2 + 1) && leaders.next().is_none())
-        .then_some(first)
+    let most = counts.into_iter().max().unwrap_or(0);
+    let leaders: Vec<u8> = (0..SLOTS)
+        .filter(|slot| counts[*slot as usize] == most)
+        .collect();
+    let needed = if leaders.len() > 1 {
+        TIE_VOTES
+    } else {
+        VOTES_NEEDED.min(alive / 2 + 1)
+    };
+    if usize::from(most) < needed {
+        return vec![];
+    }
+    leaders
 }
 
 fn judge(
     clock: Res<Clock>,
-    table: Res<Table>,
+    mut table: ResMut<Table>,
     mut round: Single<&mut Round>,
     mut decided: Local<Option<u32>>,
     mut avatars: Query<(&Avatar, &mut Status)>,
@@ -554,8 +673,10 @@ fn judge(
         *decided = None;
         return;
     }
-    let hunting = clock.phase() == Phase::Dusk && clock.elapsed() < HUNT_END;
+    let dusk = clock.phase() == Phase::Dusk;
+    let now = clock.elapsed();
     if let Some(wanted) = round.wanted {
+        let hunting = dusk && now < table.hunt_end;
         let target = avatars.iter_mut().find(|(avatar, _)| avatar.0 == wanted);
         if let (Some((_, mut status)), false) = (target, hunting) {
             status.health = status.health.min(MAX_HEALTH);
@@ -568,26 +689,50 @@ fn judge(
             round.wanted = None;
         }
     }
-    if hunting && clock.elapsed() >= VOTE_TIME && *decided != Some(clock.day()) {
+    if dusk && now >= VOTE_TIME && *decided != Some(clock.day()) {
         *decided = Some(clock.day());
-        round.wanted = verdict(&table.votes, avatars.iter().count());
-        match round.wanted {
-            Some(wanted) => {
-                for (avatar, mut status) in &mut avatars {
-                    if avatar.0 == wanted {
-                        status.health = WANTED_HEALTH;
-                    }
-                }
-                noises.write(Noise::Horn.everywhere());
-                news.write(tell_all(format!(
-                    "TRUY NÃ {}! Cả làng được đánh.",
-                    name(wanted)
-                )));
-            }
-            None => {
+        round.tied = leaders(&table.votes, avatars.iter().count());
+        match (&round.tied[..], round.mayor) {
+            ([], _) => {
                 news.write(tell_all("Làng không thống nhất được, về nhà thôi.".into()));
             }
+            ([_, _, ..], Some(mayor)) => {
+                let names: Vec<_> = round.tied.iter().map(|slot| name(*slot)).collect();
+                news.write(tell_all(format!(
+                    "Hòa phiếu: {}. Trưởng làng {} có {} giây để chọn.",
+                    names.join(", "),
+                    name(mayor),
+                    CHOICE_END - VOTE_TIME
+                )));
+            }
+            _ => {}
         }
+    }
+    if !round.tied.is_empty() {
+        table.closed = now;
+    }
+    match round.tied[..] {
+        [] => {}
+        [wanted] if dusk => {
+            round.tied.clear();
+            round.wanted = Some(wanted);
+            table.hunt_end = now + HUNT_END - VOTE_TIME;
+            for (avatar, mut status) in &mut avatars {
+                if avatar.0 == wanted {
+                    status.health = WANTED_HEALTH;
+                }
+            }
+            noises.write(Noise::Horn.everywhere());
+            news.write(tell_all(format!(
+                "TRUY NÃ {}! Cả làng được đánh.",
+                name(wanted)
+            )));
+        }
+        _ if !dusk || now >= CHOICE_END => {
+            round.tied.clear();
+            news.write(tell_all("Trưởng làng không chọn ai, về nhà thôi.".into()));
+        }
+        _ => {}
     }
 }
 
@@ -603,7 +748,11 @@ fn publish(
     let ready = |human: &&Human| table.ready.contains(&human.0);
     now.humans = humans.iter().count() as u8;
     now.ready = humans.iter().filter(ready).count() as u8;
-    now.votes = tally(&table.votes);
+    // Hết giờ bỏ phiếu thì để yên tới buổi họp sau: ai chết hay rời ghế lúc đó mà tổng giảm đi thì lộ người ấy
+    // đã bầu ai.
+    if clock.phase() == Phase::Dusk && clock.elapsed() < VOTE_TIME {
+        now.votes = tally(&table.votes);
+    }
     for door in &doors {
         now.doors[door.house] = door.health;
     }
@@ -620,7 +769,7 @@ fn inform(
         &Status,
         &Attack,
         Option<&Human>,
-        Has<LastShot>,
+        Option<&LastShot>,
     )>,
     // Cả xác: Tiên tri đã chết vẫn nhớ mình soi được gì.
     owners: Query<(&Human, &Role)>,
@@ -654,7 +803,7 @@ fn inform(
                     skill_ready: status.skill_ready,
                     tool_ready: status.tool_ready,
                     poison_ready: status.poison_ready,
-                    last_shot,
+                    last_shot: last_shot.is_some_and(|shot| !shot.fired),
                     bloody: status.bloody > 0.0,
                     seen: default(),
                     vote: table.votes[avatar.0 as usize],
@@ -703,6 +852,7 @@ fn revive(
         *status,
         human,
         pose.at.xz(),
+        pose.yaw,
     );
     noises.write(Noise::Bell.at(pose.at));
     news.write(tell_all(format!(
@@ -726,7 +876,9 @@ fn sit_down(
     let client = ClientId::Client(joined.entity);
     table.seats.push(client);
     news.write(tell_all("Một người chơi vừa vào phòng.".into()));
-    if let Some((bot, _)) = bots.iter().next() {
+    if let Some((bot, avatar)) = bots.iter().next() {
+        // Để người mới tự bầu, thay vì mang lá phiếu của bot.
+        table.votes[avatar.0 as usize] = None;
         commands
             .entity(bot)
             .remove::<Bot>()
@@ -764,6 +916,7 @@ fn stand_up(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::village::{TREES, house_of, tree_spot};
 
     #[test]
     fn every_deal_has_two_wolves_and_honours_the_wish() {
@@ -781,14 +934,35 @@ mod tests {
     }
 
     #[test]
-    fn verdict_needs_enough_votes_and_no_tie() {
+    fn scattered_spots_are_clear_and_apart() {
+        for _ in 0..300 {
+            let spots = scatter(SLOTS as usize);
+            assert_eq!(spots.len(), SLOTS as usize);
+            for (i, at) in spots.iter().enumerate() {
+                assert!(at.length() > 2.0, "trong giếng: {at}");
+                assert_eq!(house_of(*at), None);
+                assert!((0..TREES).all(|tree| tree_spot(tree).distance(*at) > 1.0));
+                assert!(spots[..i].iter().all(|b| b.distance(*at) > ELBOW_ROOM));
+            }
+        }
+    }
+
+    #[test]
+    fn leaders_need_enough_votes() {
         let votes = |list: &[u8]| list.iter().map(|v| Some(*v)).collect::<Vec<_>>();
-        assert_eq!(verdict(&votes(&[1, 1, 1, 2]), 8), Some(1));
-        assert_eq!(verdict(&votes(&[1, 1, 2]), 8), None);
-        assert_eq!(verdict(&votes(&[1, 1, 1, 2, 2, 2]), 8), None);
-        assert_eq!(verdict(&[None, None], 8), None);
+        assert_eq!(leaders(&votes(&[1, 1, 1, 2]), 8), [1]);
+        assert!(leaders(&votes(&[1, 1, 2]), 8).is_empty());
+        assert_eq!(leaders(&votes(&[1, 1, 1, 2, 2, 2]), 8), [1, 2]);
+        assert_eq!(leaders(&votes(&[4, 4, 1, 1, 2, 2, 5]), 8), [1, 2, 4]);
+        assert_eq!(leaders(&votes(&[1, 1, 2, 2]), 8), [1, 2]);
+        assert_eq!(leaders(&votes(&[7, 3, 5, 0, 0, 5, 3, 7]), 8), [0, 3, 5, 7]);
+        assert!(
+            leaders(&votes(&[1, 2, 3]), 8).is_empty(),
+            "mỗi người 1 phiếu"
+        );
+        assert!(leaders(&[None, None], 8).is_empty());
         // Còn hai dân một sói: hai phiếu là quá nửa.
-        assert_eq!(verdict(&votes(&[1, 1, 2]), 3), Some(1));
-        assert_eq!(verdict(&votes(&[1, 1, 2]), 4), None);
+        assert_eq!(leaders(&votes(&[1, 1, 2]), 3), [1]);
+        assert!(leaders(&votes(&[1, 1, 2]), 4).is_empty());
     }
 }

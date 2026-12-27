@@ -10,9 +10,11 @@ use bevy::{
 
 use crate::{
     avatar::{Avatar, Layer},
+    houses::Hinge,
     net::{Input, Mode, Order, Server, You},
     round::SLOTS,
     settings::{Panel, Settings, panel_closed},
+    village::Door,
 };
 
 const MOUSE_SENSITIVITY: f32 = 0.003;
@@ -22,6 +24,8 @@ const CAMERA_RADIUS: f32 = 0.2;
 const CAMERA_EASE: f32 = 8.0;
 /// Camera gần hơn mức này thì ẩn nhân vật, nếu không sẽ nhìn từ bên trong đầu.
 const HIDE_PLAYER_DISTANCE: f32 = 1.0;
+/// Người đang theo vừa chết thì camera còn ở lại chừng này giây để thấy họ ngã.
+const MOURN: f32 = 2.0;
 /// Điểm camera nhìn vào, tính từ tâm nhân vật.
 const HEAD: Vec3 = Vec3::new(0.0, 0.7, 0.0);
 
@@ -186,6 +190,9 @@ fn act(
 
 /// Theo chính mình; đã chết thì theo người còn sống, bấm chuột để đổi người.
 fn watch(
+    time: Res<Time>,
+    // Bắt đầu từ 0 để người vào phòng giữa ván thấy ngay một người còn sống.
+    mut mourning: Local<f32>,
     you: Res<You>,
     mouse: Res<ButtonInput<MouseButton>>,
     avatars: Query<&Avatar>,
@@ -194,11 +201,17 @@ fn watch(
 ) {
     if let Some(slot) = you.slot {
         watching.0 = slot;
+        *mourning = MOURN;
         return;
     }
     let alive = |slot: u8| avatars.iter().any(|avatar| avatar.0 == slot);
     let clicked = mouse.just_pressed(MouseButton::Left) && panel.is_empty();
-    if clicked || !alive(watching.0) {
+    if alive(watching.0) {
+        *mourning = MOURN;
+    } else {
+        *mourning -= time.delta_secs();
+    }
+    if clicked || *mourning <= 0.0 {
         let next = (1..=SLOTS)
             .map(|step| (watching.0 + step) % SLOTS)
             .find(|&slot| alive(slot));
@@ -211,6 +224,8 @@ fn follow(
     mut shown: Local<f32>,
     physics: SpatialQuery,
     watching: Res<Watching>,
+    doors: Query<(Entity, &Door)>,
+    hinges: Query<&Hinge>,
     mut avatars: Query<(&Avatar, &Transform, &mut Visibility)>,
     mut camera: Single<(&OrbitCamera, &mut Transform), Without<Avatar>>,
 ) {
@@ -223,6 +238,10 @@ fn follow(
         let rotation = Quat::from_euler(EulerRot::YXZ, orbit.yaw, orbit.pitch, 0.0);
         let head = body.translation + HEAD;
         let back = Dir3::new_unchecked((rotation * Vec3::Z).normalize());
+        let ajar = doors
+            .iter()
+            .filter(|(_, door)| hinges.iter().any(|hinge| hinge.ajar(door.house)))
+            .map(|(entity, _)| entity);
         // Kéo camera lại gần khi có tường chắn phía sau.
         let distance = physics
             .cast_shape(
@@ -231,7 +250,8 @@ fn follow(
                 Quat::IDENTITY,
                 back,
                 &ShapeCastConfig::from_max_distance(CAMERA_DISTANCE),
-                &SpatialQueryFilter::from_mask([Layer::World, Layer::Door]),
+                &SpatialQueryFilter::from_mask([Layer::World, Layer::Door])
+                    .with_excluded_entities(ajar),
             )
             .map_or(CAMERA_DISTANCE, |hit| hit.distance);
         // Hết bị chắn thì lùi ra từ từ, nếu không mỗi lần đi ngang gốc cây hình lại nhảy mấy mét.

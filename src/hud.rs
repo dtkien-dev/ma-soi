@@ -7,10 +7,10 @@ use bevy_replicon::prelude::*;
 
 use crate::{
     avatar::{Aura, Avatar, color, name, report_missing},
-    clock::{Clock, Phase, font, title},
+    clock::{BLACKOUT, Clock, Phase, font, title},
     net::{Mode, News, You, connect, lan_address},
     player::Watching,
-    round::{Role, Round, SLOTS, Stage, VOTE_TIME, Wish},
+    round::{CHOICE_END, Role, Round, SLOTS, Stage, VOTE_TIME, Wish},
     settings::{Open, Settings, panel_closed},
     village::at_well,
 };
@@ -94,6 +94,14 @@ struct Lines(Vec<(f32, String)>);
 struct Lan(Option<Ipv4Addr>);
 #[derive(Resource)]
 struct Logo(Handle<Image>);
+/// Màn đen đầu đêm và đầu bình minh: phủ thế giới nhưng nằm dưới mọi dòng chữ và bảng.
+#[derive(Component)]
+pub struct Veil;
+/// Giây để tối hẳn, phải xong trước khi server đổi chỗ mọi người.
+const DARKEN: f32 = 0.5;
+/// Giây để sáng lại, chỉ bắt đầu khi màn đen đã hết giờ.
+const BRIGHTEN: f32 = 0.3;
+
 /// Giữ hai font luôn được nạp; `font` và `title` gọi chúng bằng tên.
 #[derive(Resource)]
 struct Fonts {
@@ -124,7 +132,7 @@ pub fn plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (show_status, show_hints, show_rows, show_banner)
+            (show_veil, show_status, show_hints, show_rows, show_banner)
                 .run_if(|mode: Res<Mode>| *mode != Mode::Menu),
         )
         .add_systems(Update, show_news)
@@ -198,10 +206,9 @@ fn hint_row(special: bool) -> impl Bundle {
         HintRow { special },
         Node {
             display: Display::None,
-            flex_wrap: FlexWrap::Wrap,
             align_items: AlignItems::Center,
+            // Không cho xuống dòng: ở cửa sổ nhỏ sai số làm tròn có lúc đẩy phím cuối xuống, đè lên dòng dưới.
             column_gap: px(14),
-            row_gap: px(4),
             padding: UiRect::axes(px(10), px(4)),
             border: UiRect::left(px(3)),
             ..default()
@@ -240,6 +247,19 @@ fn hint_keys(row: &mut ChildSpawnerCommands, special: bool) {
 }
 
 fn setup(mut commands: Commands) {
+    commands.spawn((
+        Veil,
+        corner(Node {
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        }),
+        BackgroundColor(Color::NONE),
+        // Trên tấm hình phóng to thế giới ở mức Nhẹ, cũng có `GlobalZIndex` là -1.
+        GlobalZIndex(-1),
+        ZIndex(1),
+        Pickable::IGNORE,
+    ));
     commands.spawn((
         Status,
         Text::default(),
@@ -287,28 +307,45 @@ fn setup(mut commands: Commands) {
                 TextColor(PARCHMENT),
             ));
         });
+    let side = |min_width| Node {
+        flex_grow: 1.0,
+        flex_basis: px(0),
+        min_width,
+        ..default()
+    };
     commands
         .spawn(corner(Node {
-            top: percent(18),
+            // Dưới danh sách người chơi, vì dòng dài nhất của nó chạy tới giữa màn hình.
+            top: px(196),
             width: percent(100),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
             ..default()
         }))
-        .with_children(|center| {
-            center.spawn((
-                Banner,
-                Text::default(),
-                title(44.0),
-                TextLayout::justify(Justify::Center),
-            ));
-            center.spawn((
-                Ballot,
-                Text::default(),
-                font(24.0),
-                TextColor(GOLD),
-                BackgroundColor(ROW),
-            ));
+        .with_children(|row| {
+            row.spawn(side(px(0)));
+            row.spawn(Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|center| {
+                center.spawn((
+                    Banner,
+                    Text::default(),
+                    title(44.0),
+                    TextLayout::justify(Justify::Center),
+                ));
+                center.spawn((
+                    Ballot,
+                    Text::default(),
+                    font(24.0),
+                    TextLayout::justify(Justify::Center),
+                    TextColor(GOLD),
+                    BackgroundColor(ROW),
+                    Visibility::Hidden,
+                ));
+            });
+            // Cửa sổ hẹp thì lùi sang trái, chừa chỗ cho thẻ nhắc việc ở `guide.rs`.
+            row.spawn(side(px(360)));
         });
     commands
         .spawn(corner(Node {
@@ -519,6 +556,10 @@ fn show_status(
                 };
                 format!("Phòng chờ: {} người. {start}.{address}", round.humans)
             }
+            // Camera còn ở lại chỗ người vừa ngã.
+            (_, None) if !auras.iter().any(|(avatar, _)| avatar.0 == watching.0) => {
+                "Bạn đã chết · Chuột trái: theo người còn sống".into()
+            }
             (_, None) => format!(
                 "Bạn đã chết. Đang theo {} · Chuột trái: đổi người · Q: gõ cửa hồn ma",
                 name(watching.0)
@@ -536,6 +577,9 @@ fn show_status(
                     .filter(|&&mate| mate != slot)
                     .map(|&mate| name(mate))
                     .collect();
+                if round.mayor == Some(slot) {
+                    text += "\nBạn là Trưởng làng";
+                }
                 if !mates.is_empty() {
                     text += &format!("\nĐồng bọn: {}", mates.join(", "));
                 }
@@ -597,12 +641,16 @@ fn hint(
         };
     }
     let role = you.role.filter(|_| round.stage == Stage::Playing)?;
+    if clock.blackout() {
+        return None;
+    }
+    let hunting = night && clock.head_start().is_none();
     if you.last_shot {
         return (key == Key::Strike).then_some("bắn phát cuối");
     }
     match key {
-        Key::Strike if night && role == Role::Wolf => Some("vồ người, phá cửa"),
-        Key::Strike if night => Some("đánh sói"),
+        Key::Strike if hunting && role == Role::Wolf => Some("vồ người, phá cửa"),
+        Key::Strike if hunting => Some("đánh sói"),
         Key::Strike if round.wanted.is_some() && round.wanted != you.slot => {
             Some("đánh người bị truy nã")
         }
@@ -619,11 +667,14 @@ fn hint(
         }
         Key::Tool if you.tool_ready => match phase {
             Phase::Day | Phase::Dusk => Some("gia cố cửa bên cạnh"),
-            Phase::Night => Some("ném đuốc làm chậm sói"),
+            Phase::Night => hunting.then_some("ném đuốc làm chậm sói"),
             Phase::Dawn => None,
         },
         Key::Vote if night && role == Role::Seer => {
             you.skill_ready.then_some("soi một người bất kỳ")
+        }
+        Key::Vote if !round.tied.is_empty() => {
+            (round.mayor == you.slot).then_some("chọn người bị truy nã")
         }
         Key::Vote if phase == Phase::Dusk && clock.elapsed() < VOTE_TIME => Some("bỏ phiếu"),
         Key::Vote if !night => Some("tố cáo"),
@@ -689,7 +740,10 @@ fn show_hints(
         show(&mut node, text.is_some());
         common |= text.is_some() && !slot.special;
         // Đang choáng thì chỉ làm mờ: đấm một cú là choáng nửa giây, ẩn đi hiện lại sẽ nhảy cả hàng.
-        let waiting = you.stunned && (slot.special || slot.key == Key::Strike);
+        // Phát cuối thì choáng vẫn bắn được.
+        let waiting = you.stunned
+            && !you.last_shot
+            && (slot.special || matches!(slot.key, Key::Strike | Key::Tool));
         if let Some(Ok((mut label, mut paint))) =
             children.get(1).map(|&label| labels.get_mut(label))
         {
@@ -762,6 +816,9 @@ fn show_rows(
         if you.slot == Some(slot) {
             line += " (bạn)";
         }
+        if round.mayor == Some(slot) {
+            line += " · Trưởng làng";
+        }
         if let Some(role) = round.roles[slot as usize] {
             line += &format!(" · {}", role.name());
         } else if you.pack.contains(&slot) {
@@ -797,13 +854,28 @@ fn show_rows(
     }
 }
 
+/// Đọc giờ thẳng từ `Round`, vì nó tới cùng lúc với hình và chỗ mới; chờ `Clock` có thể trễ một khung hình.
+fn show_veil(round: Option<Single<&Round>>, mut veil: Single<&mut BackgroundColor, With<Veil>>) {
+    let clock = round
+        .filter(|round| round.stage == Stage::Playing)
+        .map(|round| Clock(round.clock));
+    let shade = clock.map_or(0.0, |clock| match clock.phase() {
+        _ if clock.blackout() => clock.elapsed() / DARKEN,
+        Phase::Night | Phase::Dawn => 1.0 - (clock.elapsed() - BLACKOUT) / BRIGHTEN,
+        Phase::Day | Phase::Dusk => 0.0,
+    });
+    veil.set_if_neq(BackgroundColor(
+        Color::BLACK.with_alpha(shade.clamp(0.0, 1.0)),
+    ));
+}
+
 fn show_banner(
     clock: Res<Clock>,
     open: Res<Open>,
     you: Res<You>,
     round: Option<Single<&Round>>,
     mut banner: Single<&mut Text, With<Banner>>,
-    mut ballot: Single<&mut Text, (With<Ballot>, Without<Banner>)>,
+    mut ballot: Single<(&mut Text, &mut Visibility), (With<Ballot>, Without<Banner>)>,
 ) {
     let mut choice = String::new();
     let text = match round.as_ref().map(|round| (round.stage, round.wanted)) {
@@ -816,6 +888,31 @@ fn show_banner(
         }
         .into(),
         Some((Stage::Playing, Some(wanted))) => format!("Truy nã: {}", name(wanted)),
+        Some((Stage::Playing, None))
+            if let Some(round) = round.as_ref().filter(|round| !round.tied.is_empty()) =>
+        {
+            let list = |label: fn(u8) -> String| {
+                let mut names: Vec<_> = round.tied.iter().map(|slot| label(*slot)).collect();
+                let last = names.pop().unwrap_or_default();
+                if names.is_empty() {
+                    return last;
+                }
+                format!("{} hoặc {last}", names.join(", "))
+            };
+            choice = match round.mayor {
+                mayor if mayor == you.slot => {
+                    let keys = list(|slot| format!("{} ({})", slot + 1, name(slot)));
+                    format!("Bấm số để truy nã: {keys}")
+                }
+                mayor => format!(
+                    "Trưởng làng {} đang chọn: {}",
+                    mayor.map_or("", name),
+                    list(|slot| name(slot).into())
+                ),
+            };
+            let left = (CHOICE_END - clock.elapsed()).max(0.0).ceil();
+            format!("Hòa phiếu · còn {left} giây")
+        }
         Some((Stage::Playing, None))
             if clock.phase() == Phase::Dusk && clock.elapsed() < VOTE_TIME =>
         {
@@ -836,10 +933,35 @@ fn show_banner(
                 (VOTE_TIME - clock.elapsed()).ceil()
             )
         }
+        Some((Stage::Playing, None)) if clock.blackout() => {
+            choice = "Ai cũng bị đưa tới một chỗ khác. Lúc này chưa làm gì được".into();
+            if clock.phase() == Phase::Dawn {
+                "Trời sắp sáng"
+            } else {
+                "Màn đêm buông xuống"
+            }
+            .into()
+        }
+        Some((Stage::Playing, None)) if let Some(left) = clock.head_start() => {
+            choice = match you.role {
+                None => "",
+                Some(Role::Wolf) => "Bạn đang bị giữ chân: chưa đi, chưa vồ được",
+                Some(_) => "Chạy vào nhà ngay!",
+            }
+            .into();
+            format!("Sói bắt đầu săn sau {} giây", left.ceil())
+        }
         _ => String::new(),
     };
     banner.set_if_neq(Text(text));
-    ballot.set_if_neq(Text(choice));
+    let (line, visibility) = &mut *ballot;
+    visibility.set_if_neq(if choice.is_empty() {
+        // Dòng trống vẫn hiện nền thành một vạch mờ giữa màn hình.
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    });
+    line.set_if_neq(Text(choice));
 }
 
 fn show_news(
@@ -863,8 +985,9 @@ mod tests {
     use super::*;
 
     const DUSK: f32 = 90.0;
-    const NIGHT: f32 = 180.0;
-    const DAWN: f32 = 300.0;
+    /// Lúc sói bắt đầu săn.
+    const NIGHT: f32 = 188.0;
+    const DAWN: f32 = 308.0;
 
     fn keys(you: &You, round: &Round, at: f32, beside_well: bool) -> Vec<Key> {
         KEYS.map(|(key, _)| key)
@@ -913,7 +1036,7 @@ mod tests {
                 &[Strike, Tool]
             };
             let common: [&[Key]; 4] = [&[Tool, Vote, Ready], &[Tool, Vote], night, &[Vote]];
-            for (i, at) in [1.0, DUSK + 1.0, NIGHT + 1.0, DAWN + 1.0]
+            for (i, at) in [1.0, DUSK + 1.0, NIGHT + 1.0, DAWN + 4.0]
                 .into_iter()
                 .enumerate()
             {
@@ -943,6 +1066,14 @@ mod tests {
         };
         assert_eq!(keys(&wanted, &hunt, hunting, false), [Tool, Vote]);
 
+        let tie = Round {
+            mayor: Some(0),
+            tied: vec![0, 3],
+            ..playing.clone()
+        };
+        assert_eq!(keys(&villager, &tie, hunting, false), [Tool, Vote]);
+        assert_eq!(keys(&wanted, &tie, hunting, false), [Tool]);
+
         let dying = You {
             last_shot: true,
             ..you(Role::Hunter)
@@ -954,6 +1085,16 @@ mod tests {
         };
         assert_eq!(keys(&bloody, &playing, NIGHT, false), [Strike]);
         assert_eq!(keys(&bloody, &playing, NIGHT, true), [Strike, Tool]);
+
+        let (dark, countdown) = (NIGHT - 6.0, NIGHT - 3.0);
+        assert_eq!(keys(&you(Role::Seer), &playing, dark, false), []);
+        assert_eq!(keys(&villager, &playing, DAWN + 1.0, false), []);
+        assert_eq!(keys(&dying, &playing, dark, false), []);
+        assert_eq!(keys(&you(Role::Wolf), &playing, countdown, false), []);
+        assert_eq!(
+            keys(&you(Role::Seer), &playing, countdown, false),
+            [Skill, Vote]
+        );
 
         let over = Round {
             stage: Stage::Over { village_won: true },
