@@ -3,38 +3,39 @@
 Game hành động góc nhìn thứ 3 theo luật Ma Sói, viết bằng Rust và Bevy 0.20.
 Một ván có 8 nhân vật, trong đó 2 là sói. Chỗ thiếu người do bot đóng, bot cũng có thể là sói.
 
-## Tải và chạy
+## Tải game
 
-Chạy từ mã nguồn: cài [Rust](https://rustup.rs) 1.97.1 trở lên rồi gõ `cargo run --release`. Lần đầu
-biên dịch mất vài phút. Muốn gửi cho bạn bè thì đóng gói ngay trên hệ điều hành đó:
+Bấm vào file đúng với máy của bạn. Không cần tài khoản GitHub, không cần cài thêm gì trên macOS và Windows.
 
-| Nền tảng | Lệnh đóng gói | File trong `dist/` | Đã thử tới đâu |
-|---|---|---|---|
-| macOS, chip Apple và Intel | `./scripts/bundle-macos.sh` | `ma-soi-macos.zip` | Mở được trên M4; bản Intel mới thử qua Rosetta |
-| Windows x86_64 | `./scripts/bundle.sh` trong Git Bash | `ma-soi-windows-x86_64.zip` | GitHub Actions đã build và test đạt, chưa ai chơi thử trên máy thật |
-| Linux x86_64 | `./scripts/bundle.sh` | `ma-soi-linux-x86_64.tar.gz` | GitHub Actions đã build và test đạt, chưa ai chơi thử trên máy thật |
+| Máy | Tải về | Dung lượng |
+|---|---|---|
+| macOS, chip Apple và Intel | [ma-soi-macos.zip](https://github.com/dtkien-dev/ma-soi/releases/download/v0.1.0/ma-soi-macos.zip) | 78 MB |
+| Windows 64-bit | [ma-soi-windows-x86_64.zip](https://github.com/dtkien-dev/ma-soi/releases/download/v0.1.0/ma-soi-windows-x86_64.zip) | 43 MB |
+| Linux 64-bit | [ma-soi-linux-x86_64.tar.gz](https://github.com/dtkien-dev/ma-soi/releases/download/v0.1.0/ma-soi-linux-x86_64.tar.gz) | 48 MB |
 
-Mỗi lần push lên `master`, `.github/workflows/build.yml` tự test và đóng gói cả ba; tải ở mục Artifacts
-của lần chạy trong [tab Actions](https://github.com/dtkien-dev/ma-soi/actions).
+Đây là bản thử nghiệm: bản Mac mới chạy trên máy M4, bản Windows và Linux chưa ai chơi thử trên máy thật.
+Mọi bản đã đăng nằm ở [trang phát hành](https://github.com/dtkien-dev/ma-soi/releases). Muốn chơi cùng nhau thì ai cũng phải tải cùng một phiên bản.
 
-**macOS.** App chưa được Apple xác minh (notarize) nên lần đầu mở file tải về sẽ bị chặn. Bấm Done, vào
-System Settings > Privacy & Security, kéo xuống bấm Open Anyway, rồi bấm Open. Chỉ làm vậy khi nhận file
-từ người bạn tin. Khi máy hỏi quyền truy cập mạng nội bộ, hãy cho phép để chơi cùng bạn bè.
+**macOS**
 
-**Windows.** Giải nén cả thư mục rồi mở `ma-soi.exe`. File chưa ký nên SmartScreen hiện "Windows protected
-your PC": bấm More info > Run anyway. Máy do công ty quản lý hoặc bật Smart App Control có thể chặn hẳn.
-Chủ phòng cần cho phép game khi tường lửa hỏi. Biên dịch từ mã nguồn cần Visual Studio Build Tools
-(phần C++).
+1. Mở file zip để giải nén, kéo `Ma Sói.app` vào thư mục Applications rồi mở.
+2. App chưa được Apple xác minh nên lần đầu sẽ bị chặn: bấm Done.
+3. Vào System Settings > Privacy & Security, kéo xuống bấm Open Anyway, rồi bấm Open.
+4. Khi máy hỏi quyền truy cập mạng nội bộ, hãy cho phép để chơi cùng bạn bè.
 
-**Linux.** `tar -xzf ma-soi-linux-x86_64.tar.gz && ./ma-soi/ma-soi`. Cần trình điều khiển Vulkan
-(`mesa-vulkan-drivers` hoặc của NVIDIA), ALSA, udev, fontconfig, thư viện Wayland và một font có dấu
-tiếng Việt. Bản đóng gói chỉ chạy trên máy có glibc bằng hoặc mới hơn máy đã biên dịch (workflow dùng
-Ubuntu 24.04). Biên dịch trên Ubuntu cần:
+**Windows**
 
-```sh
-sudo apt-get install g++ pkg-config libx11-dev libasound2-dev libudev-dev libwayland-dev \
-    libxkbcommon-x11-0 libfontconfig1-dev
-```
+1. Bấm chuột phải vào file zip, chọn Extract All. Đừng mở game ngay bên trong file zip.
+2. Mở `ma-soi.exe` trong thư mục vừa giải nén, giữ nguyên thư mục `assets` bên cạnh.
+3. File chưa ký nên SmartScreen hiện "Windows protected your PC": bấm More info > Run anyway. Máy do công
+   ty quản lý hoặc bật Smart App Control có thể chặn hẳn.
+4. Khi tường lửa hỏi, chủ phòng cần cho phép game.
+
+**Linux**
+
+1. Giải nén và mở: `tar -xzf ma-soi-linux-x86_64.tar.gz && ./ma-soi/ma-soi`.
+2. Cần glibc 2.39 trở lên (Ubuntu 24.04 hoặc mới hơn), trình điều khiển Vulkan (`mesa-vulkan-drivers`
+   hoặc của NVIDIA), ALSA, udev, fontconfig, thư viện Wayland và một font có dấu tiếng Việt.
 
 Chưa có bản cho trình duyệt và điện thoại.
 
@@ -94,6 +95,21 @@ ngay. Ván chơi vẫn chạy trong lúc mở bảng.
 Máy yếu hoặc nóng thì chọn Nhẹ và 30 khung hình. Cài đặt được lưu ở `ma-soi/settings.txt` trong
 `~/Library/Preferences` (macOS), `%LOCALAPPDATA%` (Windows) hoặc `~/.config` (Linux); xóa file này
 để về mặc định.
+
+## Chạy từ mã nguồn
+
+Cài [Rust](https://rustup.rs) 1.97.1 trở lên rồi gõ `cargo run --release`. Lần đầu biên dịch mất vài phút.
+Windows cần thêm Visual Studio Build Tools (phần C++), Ubuntu cần:
+
+```sh
+sudo apt-get install g++ pkg-config libx11-dev libasound2-dev libudev-dev libwayland-dev \
+    libxkbcommon-x11-0 libfontconfig1-dev
+```
+
+Đóng gói vào `dist/` ngay trên hệ điều hành đó: `./scripts/bundle-macos.sh` cho macOS, `./scripts/bundle.sh`
+cho Linux và Windows (trong Git Bash). Mỗi lần push lên `master`, `.github/workflows/build.yml` tự test và
+đóng gói cả ba; file nằm ở mục Artifacts của lần chạy trong
+[tab Actions](https://github.com/dtkien-dev/ma-soi/actions).
 
 ## Mã nguồn
 
