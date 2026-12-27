@@ -21,6 +21,8 @@ use bevy_tnua_avian3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    blood::{Kind, Stain},
+    combat::washed,
     net::{Mode, News, Server, authority},
     round::SLOTS,
     sound::{Noise, Sound},
@@ -358,8 +360,6 @@ fn dress_marks(
     mut commands: Commands,
     mut marks: Query<(Entity, &Pose, Option<&mut Doll>), NewMark>,
     mut fallen: RemovedComponents<Avatar>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     // Người vừa chết biến mất cùng lúc xác hiện ra; người mới vào phòng thì chỉ thấy xác.
     let just_died = fallen.read().count() > 0;
@@ -367,19 +367,26 @@ fn dress_marks(
         commands.entity(entity).insert(
             Transform::from_translation(pose.at).with_rotation(Quat::from_rotation_y(pose.yaw)),
         );
-        let blood = MeshMaterial3d(materials.add(Color::srgb(0.4, 0.02, 0.02)));
-        let Some(mut doll) = doll else {
-            let drop = Mesh3d(meshes.add(Cylinder::new(0.35, 0.02)));
-            commands.entity(entity).insert((drop, blood));
-            continue;
+        // Máu nằm cách đất 3 cm, cao hơn lối đá và sàn nhà để không nhấp nháy.
+        let (stain, place) = if let Some(mut doll) = doll {
+            doll.settled = !just_died;
+            let stain = if just_died {
+                Stain::fresh(Kind::Pool)
+            } else {
+                Stain::dry(Kind::Pool)
+            };
+            // Người ngã ngửa nên thân nằm phía sau chỗ đứng.
+            (stain, Vec3::new(0.0, 0.03 - pose.at.y, 0.9))
+        } else {
+            let kind = if washed(pose.at) {
+                Kind::Washed
+            } else {
+                Kind::Trail
+            };
+            (Stain::fresh(kind), Vec3::Y * (0.031 - pose.at.y))
         };
-        doll.settled = !just_died;
-        // Người ngã ngửa nên thân nằm phía sau chỗ đứng.
-        commands.entity(entity).with_child((
-            Mesh3d(meshes.add(Cylinder::new(1.0, 0.02))),
-            blood,
-            Transform::from_xyz(0.0, -0.13, 0.9),
-        ));
+        let place = Transform::from_translation(place);
+        commands.entity(entity).with_child((stain, place));
     }
 }
 

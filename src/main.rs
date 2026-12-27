@@ -9,6 +9,7 @@ use bevy_replicon_renet::RepliconRenetPlugins;
 use settings::{Settings, SettingsFile};
 
 mod avatar;
+mod blood;
 mod bots;
 mod clock;
 mod combat;
@@ -79,7 +80,7 @@ fn game(app: &mut App) {
     app.add_plugins((
         PhysicsPlugins::default(),
         net::plugin,
-        avatar::plugin,
+        (avatar::plugin, blood::plugin),
         clock::plugin,
         village::plugin,
         houses::plugin,

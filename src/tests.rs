@@ -34,7 +34,7 @@ use crate::{
     round::{Human, Role, Round, SLOTS, Stage, Wish},
     settings::{Open, Panel, Settings},
     sound::{Noise, Sound},
-    village::{Door, from_house, house_of, to_house},
+    village::{Door, TREES, from_house, house_of, to_house, tree_spot},
 };
 
 const DUSK: f32 = 90.0;
@@ -969,7 +969,7 @@ fn blood_shows_the_first_steps_then_thins_out_long_before_dawn() {
 #[test]
 fn a_wolf_can_run_to_the_well_and_wash_off_the_blood() {
     // Trước cửa một ngôi nhà, là chỗ hay cắn nhất.
-    let (mut game, me) = bloody_wolf(from_house(0, Vec2::ZERO));
+    let (mut game, me) = bloody_wolf(from_house(2, Vec2::ZERO));
     let tool_ready = |game: &Game| game.app.world().get::<Status>(me).unwrap().tool_ready;
     game.order(Order::Tool(0.0));
     assert!(game.sees("Hãy tới sát giếng"));
@@ -1004,6 +1004,17 @@ fn a_wolf_can_run_to_the_well_and_wash_off_the_blood() {
         drops.iter().any(|at| at.length() < 2.1),
         "để lại vết bên giếng"
     );
+    // Nhà số 2 nằm ở phía +X, nên sói chạy về -X và các vệt phải chỉ hướng đó.
+    let world = game.app.world_mut();
+    let mut trail = world.query_filtered::<&Pose, With<Blood>>();
+    let running = trail
+        .iter(world)
+        .filter(|drop| (3.0..18.0).contains(&drop.at.x));
+    let ways: Vec<Vec3> = running
+        .map(|drop| Quat::from_rotation_y(drop.yaw) * Vec3::NEG_Z)
+        .collect();
+    assert!(!ways.is_empty());
+    assert!(ways.iter().all(|way| way.x < -0.95), "{ways:?}");
     game.run(6.0);
     assert_eq!(game.blood().len(), drops.len(), "rửa rồi thì hết nhỏ máu");
 }
@@ -1124,6 +1135,47 @@ fn props_stay_clear_of_bots_doors_and_never_hide_a_person() {
         }
     }
     assert_eq!(checked, 16);
+}
+
+/// Đồ trang trí không có va chạm, nên không được nằm trên đường bot, và quạ phải ở trên đầu mọi người.
+#[test]
+fn decorations_never_block_bots_and_the_fence_stands_at_the_wall() {
+    let mut game = Game::build(Mode::Menu, true);
+    game.wait_for_models();
+    game.run(0.1);
+    let steps = crate::bots::tests::footsteps();
+    let world = game.app.world_mut();
+    let mut models = world.query::<(&Model, &Children, &GlobalTransform)>();
+    let mut seen = vec![];
+    for (model, parts, place) in models.iter(world) {
+        if !["Palisade", "Graves", "Scarecrow", "Crow"].contains(&model.0) {
+            continue;
+        }
+        seen.push(model.0);
+        for part in parts {
+            assert!(world.get::<Collider>(*part).is_none());
+            let mesh = &world.get::<Mesh3d>(*part).unwrap().0;
+            let mesh = world.resource::<Assets<Mesh>>().get(mesh).unwrap();
+            for corner in mesh.triangles().unwrap().flat_map(|side| side.vertices) {
+                let at = place.transform_point(corner);
+                let far = at.xz().abs().max_element();
+                match model.0 {
+                    "Palisade" => assert!((59.45..60.1).contains(&far), "{at}"),
+                    "Crow" => assert!(at.y > 2.5, "{at}"),
+                    _ => {
+                        assert!(at.y < 0.9 || model.0 == "Scarecrow", "che được người");
+                        let near = steps.iter().map(|step| step.distance(at.xz()));
+                        assert!(near.fold(f32::MAX, f32::min) > 0.5, "chắn đường ở {at}");
+                        let trees = (0..TREES).map(|i| tree_spot(i).distance(at.xz()));
+                        assert!(trees.fold(f32::MAX, f32::min) > 0.5, "dính cây ở {at}");
+                    }
+                }
+            }
+        }
+    }
+    let count = |name| seen.iter().filter(|other| **other == name).count();
+    let counts = ["Palisade", "Graves", "Scarecrow", "Crow"].map(count);
+    assert_eq!(counts, [80, 1, 1, 6]);
 }
 
 #[test]

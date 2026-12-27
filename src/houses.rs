@@ -1,11 +1,13 @@
 //! Hình của nhà, cửa, giếng, đuốc và đồ vật. Tất cả chỉ là hình: va chạm nằm ở `village.rs`.
 
-use std::ops::RangeInclusive;
+use std::{f32::consts::TAU, ops::RangeInclusive};
 
 use avian3d::prelude::ColliderDisabled;
 use bevy::{
+    asset::RenderAssetUsages,
     gltf::{Gltf, GltfMaterial, GltfMesh},
     light::NotShadowCaster,
+    mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 
@@ -42,6 +44,10 @@ impl Hinge {
     }
 }
 
+/// Khói bếp, chỉ ở trên mái.
+#[derive(Component)]
+pub struct Smoke;
+
 #[derive(Resource)]
 struct Houses {
     file: Handle<Gltf>,
@@ -53,7 +59,12 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Startup, load.run_if(resource_exists::<Assets<Gltf>>))
         .add_systems(
             Update,
-            (build.run_if(resource_exists::<Houses>), swing, clear_view),
+            (
+                build.run_if(resource_exists::<Houses>),
+                swing,
+                clear_view,
+                drift,
+            ),
         );
 }
 
@@ -100,6 +111,44 @@ fn build(
                 thing.insert(NotShadowCaster);
             }
         }
+    }
+}
+
+/// Cột khói xoắn, loe và tan dần khi lên cao.
+pub fn smoke_mesh() -> Mesh {
+    const RINGS: u32 = 12;
+    const SIDES: u32 = 8;
+    let (mut points, mut normals, mut colors, mut indices) = (vec![], vec![], vec![], vec![]);
+    for ring in 0..=RINGS {
+        let up = ring as f32 / RINGS as f32;
+        let middle = Vec2::from_angle(up * 9.0) * 0.32 * up;
+        let alpha = 0.3 * (1.0 - up) * (up * 5.0).min(1.0);
+        for side in 0..SIDES {
+            let out = Vec2::from_angle(side as f32 * TAU / SIDES as f32);
+            let at = middle + out * (0.14 + 0.5 * up);
+            points.push([at.x, up * 3.6 - 0.2, at.y]);
+            normals.push([out.x, 0.0, out.y]);
+            colors.push([0.55, 0.55, 0.58, alpha]);
+            if ring > 0 {
+                let (here, next) = (ring * SIDES + side, ring * SIDES + (side + 1) % SIDES);
+                indices.extend([here, here - SIDES, next, next, here - SIDES, next - SIDES]);
+            }
+        }
+    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// Cột khói xoắn nên chỉ cần xoay là trông như đang bốc lên.
+fn drift(time: Res<Time>, mut smoke: Query<&mut Transform, With<Smoke>>) {
+    for mut column in &mut smoke {
+        column.rotation = Quat::from_rotation_y(time.elapsed_secs() * 0.5);
     }
 }
 

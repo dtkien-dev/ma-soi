@@ -1,16 +1,16 @@
 //! Ngôi làng: giếng ở giữa, nhà xếp vòng tròn, rừng bao quanh. Hình của nhà cửa ở `houses.rs`, của cây
 //! cỏ ở `nature.rs`; ở đây chỉ có va chạm và các khối trơn hiện ra khi thiếu file hình.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 
 use avian3d::prelude::*;
-use bevy::{mesh::VertexAttributeValues, prelude::*};
+use bevy::{light::NotShadowCaster, mesh::VertexAttributeValues, prelude::*};
 use bevy_replicon::prelude::*;
 
 use crate::{
     avatar::{Form, Layer},
     clock::{Clock, Phase},
-    houses::{Hinge, Model, Plain, Shown},
+    houses::{Hinge, Model, Plain, Shown, Smoke, smoke_mesh},
     nature::Canopy,
     round::Round,
 };
@@ -30,6 +30,18 @@ const YARDS: [&str; HOUSES] = [
     "YardFence",
     "YardWagon",
     "YardBench",
+];
+/// Miệng ống khói trong hệ của nhà.
+const CHIMNEY: Vec3 = Vec3::new(1.4, 7.28, 1.0);
+const CROWS: [Option<Vec3>; HOUSES] = [
+    Some(Vec3::new(0.0, 6.5, -1.6)),
+    None,
+    Some(Vec3::new(0.0, 6.5, -0.4)),
+    None,
+    None,
+    Some(Vec3::new(0.0, 6.5, 1.8)),
+    Some(Vec3::new(0.0, 6.5, -2.2)),
+    Some(Vec3::new(0.0, 6.5, 0.6)),
 ];
 /// Nửa cạnh của khu vực chơi, chặn bằng tường vô hình.
 const HALF_SIZE: f32 = 60.0;
@@ -196,10 +208,20 @@ fn setup(
             RigidBody::Static,
             Collider::cuboid(HALF_SIZE * 2.0, 20.0, 1.0),
         ));
+        // Rào cọc nhọn áp ngay sau mặt trong của tường vô hình.
+        for piece in 0..20 {
+            let at = Vec3::new(piece as f32 * 6.0 - 57.0, 0.0, HALF_SIZE - 0.4);
+            commands.spawn((
+                Model("Palisade"),
+                Transform::from_translation(turn * at).with_rotation(turn),
+                Visibility::default(),
+            ));
+        }
     }
 
+    // Gốc của hình giếng ở mặt đất, còn gốc của khối va chạm ở giữa thân.
+    commands.spawn((Model("Well"), Transform::default(), Visibility::default()));
     commands.spawn((
-        Model("Well"),
         Plain,
         Mesh3d(meshes.add(Cylinder::new(1.4, 1.0))),
         MeshMaterial3d(stone),
@@ -211,6 +233,21 @@ fn setup(
         Model("WellRoof"),
         Canopy,
         Transform::default(),
+        Visibility::default(),
+    ));
+
+    for (model, angle, radius) in [("Graves", 22.5_f32, 27.0), ("Scarecrow", 112.5, 33.0)] {
+        // Quay mặt về phía giếng.
+        let turn = Quat::from_rotation_y(angle.to_radians() + PI);
+        commands.spawn((
+            Model(model),
+            Transform::from_translation(turn * Vec3::NEG_Z * radius).with_rotation(turn),
+            Visibility::default(),
+        ));
+    }
+    commands.spawn((
+        Model("Crow"),
+        Transform::from_xyz(0.0, 3.88, 0.3).with_rotation(Quat::from_rotation_y(0.7)),
         Visibility::default(),
     ));
 
@@ -274,6 +311,14 @@ fn setup(
             material,
         )
     });
+    let smoke = meshes.add(smoke_mesh());
+    let smoke_paint = materials.add(StandardMaterial {
+        perceptual_roughness: 1.0,
+        reflectance: 0.0,
+        alpha_mode: AlphaMode::Blend,
+        cull_mode: None,
+        ..default()
+    });
     let door = meshes.add(Cuboid::new(1.6, 2.4, 0.12));
     // Đầu hồi bịt khoảng trống dưới mái.
     let peak = Triangle2d::new(
@@ -296,6 +341,22 @@ fn setup(
             .with_children(|house| {
                 for model in [ROOMS[i % ROOMS.len()], YARDS[i]] {
                     house.spawn((Model(model), Transform::default(), Visibility::default()));
+                }
+                // Khói ở mọi nhà như nhau, nên không nói lên nhà nào có người.
+                house.spawn((
+                    Smoke,
+                    Mesh3d(smoke.clone()),
+                    MeshMaterial3d(smoke_paint.clone()),
+                    NotShadowCaster,
+                    Transform::from_translation(CHIMNEY),
+                ));
+                if let Some(at) = CROWS[i] {
+                    house.spawn((
+                        Model("Crow"),
+                        Transform::from_translation(at)
+                            .with_rotation(Quat::from_rotation_y(i as f32 * 2.1)),
+                        Visibility::default(),
+                    ));
                 }
                 for (mesh, size, transform, material) in &parts {
                     house.spawn((

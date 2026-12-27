@@ -13,7 +13,7 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::visibility::NoFrustumCulling,
     light::{NotShadowCaster, NotShadowReceiver},
-    mesh::{Indices, PrimitiveTopology},
+    mesh::{Indices, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
     text::FontFeatureTag,
 };
@@ -95,6 +95,7 @@ impl Clock {
 
 #[derive(Component)]
 struct Sun;
+/// Chỉ là đèn; hình mặt trăng nằm thấp hơn để nhìn thấy được khi chơi.
 #[derive(Component)]
 struct Moon;
 #[derive(Component)]
@@ -136,6 +137,12 @@ pub fn title(size: f32) -> TextFont {
 /// Bán kính vòm trời, xa hơn mép đất.
 const SKY: f32 = 900.0;
 const STARS: u32 = 800;
+/// Bán kính mặt trăng (độ).
+const MOON: f32 = 5.4;
+/// Đồi xa: bán kính và chiều cao (m).
+const HILLS: [(f32, f32); 2] = [(150.0, 20.0), (230.0, 38.0)];
+/// Sương thấp cách tâm làng chừng này (m). Luôn ngoài hàng rào, để không che người hay vết máu.
+const MIST: [f32; 3] = [74.5, 68.5, 62.5];
 
 /// Vật liệu của các lớp trời; chỉ đổi màu và độ trong nên không cần shader riêng.
 #[derive(Resource)]
@@ -144,6 +151,8 @@ struct Sky {
     sun: Handle<StandardMaterial>,
     moon: Handle<StandardMaterial>,
     stars: Handle<StandardMaterial>,
+    hills: [Handle<StandardMaterial>; 2],
+    mist: Handle<StandardMaterial>,
 }
 
 /// Màu trời và ánh sáng, chỉ phụ thuộc độ cao mặt trời nên không bao giờ nhảy giữa hai pha.
@@ -221,6 +230,100 @@ fn stars() -> Mesh {
     sky_mesh(points, colors, indices)
 }
 
+/// Trăng có vết lõm; phần quầng quanh nó để nguyên màu trắng.
+fn moon_face() -> Mesh {
+    let mut rings: Vec<_> = (0..=14).map(|i| (MOON * i as f32 / 14.0, 1.0)).collect();
+    rings.extend(
+        [
+            (0.15, 0.1),
+            (1.5, 0.07),
+            (5.0, 0.035),
+            (10.0, 0.012),
+            (20.0, 0.0),
+        ]
+        .map(|(out, light)| (MOON + out, light)),
+    );
+    let mut face = cap(&rings);
+    let points: Vec<Vec3> = match face.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(points)) => {
+            points.iter().map(|&point| point.into()).collect()
+        }
+        _ => return face,
+    };
+    let random = |seed: f32| (seed.sin() * 43_758.547).fract().abs();
+    let edge = SKY * MOON.to_radians().sin();
+    if let Some(VertexAttributeValues::Float32x4(colors)) =
+        face.attribute_mut(Mesh::ATTRIBUTE_COLOR)
+    {
+        for (color, point) in colors.iter_mut().zip(points) {
+            let at = point.xy() / edge;
+            if at.length() > 1.01 {
+                continue;
+            }
+            let dark: f32 = (0..22)
+                .map(|i| {
+                    let seed = i as f32;
+                    let spot = Vec2::from_angle(random(seed + 1.3) * TAU)
+                        * random(seed * 1.9 + 4.1).sqrt()
+                        * 0.85;
+                    let size = 0.1 + 0.32 * random(seed * 3.1 + 2.7);
+                    0.75 * (1.0 - at.distance(spot) / size).max(0.0)
+                })
+                .sum();
+            let shade = 1.0 - dark.min(0.65);
+            *color = [shade, shade, shade * 1.03, color[3]];
+        }
+    }
+    face
+}
+
+/// Dải đứng khép kín quanh làng; `point` cho vị trí và độ đục theo góc và hàng.
+fn band(rows: u32, point: impl Fn(f32, u32) -> (Vec3, f32)) -> Mesh {
+    const SIDES: u32 = 160;
+    let (mut points, mut colors, mut indices) = (vec![], vec![], vec![]);
+    for row in 0..rows {
+        for side in 0..SIDES {
+            let (at, alpha) = point(side as f32 * TAU / SIDES as f32, row);
+            points.push(at);
+            colors.push([1.0, 1.0, 1.0, alpha]);
+            if row > 0 {
+                let (here, next) = (row * SIDES + side, row * SIDES + (side + 1) % SIDES);
+                let (below, below_next) = (here - SIDES, next - SIDES);
+                indices.extend([below, here, next, below, next, below_next]);
+            }
+        }
+    }
+    sky_mesh(points, colors, indices)
+}
+
+fn hills(radius: f32, height: f32) -> Mesh {
+    band(2, |angle, row| {
+        let wave = 0.62
+            + 0.22 * (angle * 5.0 + radius).sin()
+            + 0.13 * (angle * 11.0 + radius * 2.0).sin()
+            + 0.05 * (angle * 43.0).sin();
+        let y = if row == 0 { -2.0 } else { height * wave };
+        (
+            Vec3::new(angle.sin() * radius, y, angle.cos() * radius),
+            1.0,
+        )
+    })
+}
+
+fn mist(distance: f32) -> Mesh {
+    const ROWS: [(f32, f32); 5] = [(0.0, 0.3), (1.8, 0.5), (3.6, 0.42), (5.6, 0.18), (8.5, 0.0)];
+    band(ROWS.len() as u32, |angle, row| {
+        let (y, alpha) = ROWS[row as usize];
+        let side = Vec2::from_angle(angle);
+        // Bám theo hàng rào vuông.
+        let at = side * distance / side.abs().max_element();
+        let lift = (angle * 13.0 + distance).sin();
+        let thick = 0.6 + 0.25 * lift + 0.15 * (angle * 29.0 + distance * 3.0).sin();
+        let y = y * (1.0 + 0.25 * (angle * 7.0 + distance).sin());
+        (Vec3::new(at.x, y, at.y), alpha * thick)
+    })
+}
+
 fn sky_mesh(points: Vec<Vec3>, colors: Vec<[f32; 4]>, indices: Vec<u32>) -> Mesh {
     Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -276,13 +379,31 @@ fn setup(
         ])
     };
     let (sun, sun_paint) = layer(halo(1.6, 0.04, 40.0), 3.0);
-    let (moon, moon_paint) = layer(halo(1.8, 0.05, 14.0), 4.0);
+    let (moon, moon_paint) = layer(moon_face(), 4.0);
+    let (mist, mist_paint) = {
+        let mut all = mist(MIST[0]);
+        for distance in &MIST[1..] {
+            all.merge(&mist(*distance)).expect("cùng loại lưới");
+        }
+        // Vẽ sau các lớp trời.
+        layer(all, 10.0)
+    };
+    let hills = HILLS.map(|(radius, height)| layer(hills(radius, height), 0.0));
+    for (_, paint) in &hills {
+        if let Some(mut paint) = materials.get_mut(paint) {
+            paint.alpha_mode = AlphaMode::Opaque;
+        }
+    }
     commands.insert_resource(Sky {
         haze: haze_paint,
         sun: sun_paint,
         moon: moon_paint,
         stars: stars_paint,
+        hills: hills.each_ref().map(|(_, paint)| paint.clone()),
+        mist: mist_paint,
     });
+    commands.spawn(mist);
+    commands.spawn_batch(hills.map(|(hill, _)| hill));
     commands.spawn(stars);
     commands.spawn((
         haze,
@@ -292,12 +413,15 @@ fn setup(
     commands.spawn((Sun, sun, DirectionalLight::default()));
     commands.spawn((
         Moon,
-        moon,
         DirectionalLight {
             color: Color::srgb(0.6, 0.7, 1.0),
             ..default()
         },
         Transform::from_xyz(-1.0, 2.0, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        moon,
+        Transform::from_xyz(-1.0, 0.63, 1.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
     commands.spawn((
@@ -381,10 +505,25 @@ fn update_sky(
         16.0
     };
     let sunshine = LinearRgba::from(light.color) * blaze;
+    // Đồi tối hơn chân trời, sương sáng hơn một chút; cả hai đổi màu theo giờ.
+    let hill = |fade: f32| {
+        let k = 0.65.lerp(0.2, daylight) * fade;
+        LinearRgba::rgb(
+            horizon.red * k,
+            horizon.green * k * 1.1,
+            horizon.blue * k * 0.8,
+        )
+    };
+    let haze = LinearRgba::rgb(0.09, 0.135, 0.27)
+        .mix(&LinearRgba::rgb(0.75, 0.83, 0.85), daylight)
+        .mix(&horizon, glow * 0.6);
     for (paint, color) in [
+        (&sky.hills[0], hill(1.0)),
+        (&sky.hills[1], hill(1.4)),
+        (&sky.mist, haze),
         (&sky.haze, horizon),
         (&sky.sun, sunshine.with_alpha(1.0)),
-        (&sky.moon, LinearRgba::rgb(2.0, 2.2, 2.5).with_alpha(night)),
+        (&sky.moon, LinearRgba::rgb(2.2, 2.3, 2.5).with_alpha(night)),
         (&sky.stars, LinearRgba::WHITE.with_alpha(night)),
     ] {
         if let Some(mut paint) = materials.get_mut(paint) {
@@ -472,6 +611,17 @@ mod tests {
         assert_eq!(shadows(midnight, Quality::Medium), (false, true));
         assert_eq!(shadows(noon, Quality::Light), (false, false));
         assert_eq!(shadows(midnight, Quality::Light), (false, false));
+    }
+
+    #[test]
+    fn mist_stays_outside_the_fence() {
+        for distance in MIST {
+            let mesh = mist(distance);
+            let points = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+            for [x, _, z] in points.as_float3().unwrap() {
+                assert!(x.abs().max(z.abs()) > 61.0);
+            }
+        }
     }
 
     #[test]

@@ -41,6 +41,7 @@ const VOLUMES: [u8; 5] = [0, 25, 50, 75, 100];
 const MOUSE_SPEEDS: [u8; 5] = [50, 75, 100, 150, 200];
 const SCREENS: [bool; 2] = [false, true];
 const GUIDES: [bool; 2] = [true, false];
+const BLOOD: [bool; 2] = [false, true];
 
 /// Mức Nhẹ vẽ thế giới tối đa chừng này dòng rồi phóng to; chữ vẫn vẽ ở độ phân giải thật.
 /// Không dùng scale factor của cửa sổ vì nó chỉ thu nhỏ chữ, số điểm ảnh phải vẽ không đổi.
@@ -58,6 +59,8 @@ pub struct Settings {
     fullscreen: bool,
     /// Có hiện lời hướng dẫn và nhắc phím khi chơi không.
     pub guide: bool,
+    /// Máu nâu xám, không bóng, không loang. Cỡ và độ sáng không đổi vì máu là manh mối.
+    pub less_blood: bool,
 }
 
 impl Default for Settings {
@@ -69,6 +72,7 @@ impl Default for Settings {
             mouse_speed: 100,
             fullscreen: false,
             guide: true,
+            less_blood: false,
         }
     }
 }
@@ -86,6 +90,7 @@ impl Settings {
                 "mouse_speed" => read(&MOUSE_SPEEDS, value, &mut settings.mouse_speed),
                 "fullscreen" => read(&SCREENS, value, &mut settings.fullscreen),
                 "guide" => read(&GUIDES, value, &mut settings.guide),
+                "less_blood" => read(&BLOOD, value, &mut settings.less_blood),
                 _ => {}
             }
         }
@@ -113,13 +118,14 @@ impl Settings {
         fs::write(
             file,
             format!(
-                "quality={:?}\nframe_limit={}\nvolume={}\nmouse_speed={}\nfullscreen={}\nguide={}\n",
+                "quality={:?}\nframe_limit={}\nvolume={}\nmouse_speed={}\nfullscreen={}\nguide={}\nless_blood={}\n",
                 self.quality,
                 self.frame_limit,
                 self.volume,
                 self.mouse_speed,
                 self.fullscreen,
-                self.guide
+                self.guide,
+                self.less_blood
             ),
         )
     }
@@ -161,6 +167,7 @@ enum Item {
     MouseSpeed,
     Fullscreen,
     Guide,
+    Blood,
     HowTo,
     Close,
 }
@@ -171,6 +178,7 @@ struct Upscale;
 pub fn plugin(app: &mut App) {
     app.init_resource::<Settings>()
         .init_resource::<Open>()
+        .init_resource::<UiScale>()
         .add_systems(
             Update,
             (
@@ -178,6 +186,7 @@ pub fn plugin(app: &mut App) {
                 guide_key.run_if(|mode: Res<Mode>| *mode != Mode::Menu),
                 label_panel,
                 (apply_graphics, apply_volume).run_if(resource_changed::<Settings>),
+                scale_ui,
                 limit_resolution.run_if(resource_exists::<Assets<Image>>),
             ),
         )
@@ -260,6 +269,7 @@ fn show_panel(
                 Item::MouseSpeed,
                 Item::Fullscreen,
                 Item::Guide,
+                Item::Blood,
                 Item::HowTo,
                 Item::Close,
             ] {
@@ -291,6 +301,7 @@ fn choose(world: &mut World, item: Item) {
         Item::MouseSpeed => next(&MOUSE_SPEEDS, &mut settings.mouse_speed),
         Item::Fullscreen => next(&SCREENS, &mut settings.fullscreen),
         Item::Guide => next(&GUIDES, &mut settings.guide),
+        Item::Blood => next(&BLOOD, &mut settings.less_blood),
         Item::HowTo | Item::Close => {}
     }
     if let Some(file) = world.get_resource::<SettingsFile>()
@@ -324,6 +335,8 @@ fn label_panel(
             Item::Fullscreen => "Màn hình: Cửa sổ".into(),
             Item::Guide if settings.guide => "Hướng dẫn: Bật (H)".into(),
             Item::Guide => "Hướng dẫn: Tắt (H)".into(),
+            Item::Blood if settings.less_blood => "Máu: Giảm".into(),
+            Item::Blood => "Máu: Đầy đủ".into(),
             Item::HowTo => "Xem cách chơi".into(),
             Item::Close => "Đóng (Esc)".into(),
         };
@@ -364,10 +377,15 @@ fn apply_graphics(
     let high = settings.quality == Quality::High;
     for camera in &cameras {
         let mut camera = commands.entity(camera);
-        if high {
-            camera.insert((Msaa::Sample4, glow()));
+        camera.insert(if settings.quality == Quality::Light {
+            Msaa::Off
         } else {
-            camera.insert(Msaa::Off).remove::<(Bloom, Hdr)>();
+            Msaa::Sample4
+        });
+        if high {
+            camera.insert(glow());
+        } else {
+            camera.remove::<(Bloom, Hdr)>();
         }
     }
     commands.insert_resource(DirectionalLightShadowMap {
@@ -417,6 +435,19 @@ fn apply_volume(
         if let Some(mut sink) = spatial {
             sink.set_volume(sound.volume * volume);
         }
+    }
+}
+
+/// Chữ và bảng được dựng cho cửa sổ 1280 x 720; cửa sổ lớn hơn thì phóng theo.
+fn scale_ui(
+    window: Single<&Window, (With<PrimaryWindow>, Changed<Window>)>,
+    mut scale: ResMut<UiScale>,
+) {
+    let wanted = (window.height() / 720.0)
+        .min(window.width() / 1280.0)
+        .max(1.0);
+    if scale.0 != wanted {
+        scale.0 = wanted;
     }
 }
 
@@ -518,6 +549,7 @@ mod tests {
             Item::MouseSpeed,
             Item::Fullscreen,
             Item::Guide,
+            Item::Blood,
         ] {
             choose(&mut world, item);
         }
@@ -528,6 +560,7 @@ mod tests {
             mouse_speed: 150,
             fullscreen: true,
             guide: false,
+            less_blood: true,
         };
         assert_eq!(*world.resource::<Settings>(), expected);
         assert_eq!(Settings::load(&temp.file()), expected);
@@ -587,6 +620,31 @@ mod tests {
             assert_eq!(camera.contains::<Bloom>(), high);
             // Còn sót `Hdr` thì mức Nhẹ và Vừa chậm đi mà không được gì.
             assert_eq!(camera.contains::<Hdr>(), high);
+            let smooth = camera.get::<Msaa>() == Some(&Msaa::Sample4);
+            assert_eq!(smooth, quality != Quality::Light);
+        }
+    }
+
+    #[test]
+    fn text_grows_with_the_window_but_never_shrinks() {
+        let mut app = App::new();
+        app.init_resource::<UiScale>().add_systems(Update, scale_ui);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        for (width, height, scale) in [
+            (1280.0, 720.0, 1.0),
+            (1920.0, 1080.0, 1.5),
+            (2560.0, 1440.0, 2.0),
+            (800.0, 600.0, 1.0),
+            // Cửa sổ cao mà hẹp: bảng rộng nhất vẫn phải lọt.
+            (1280.0, 1440.0, 1.0),
+        ] {
+            let mut window = app.world_mut().get_mut::<Window>(window).unwrap();
+            window.resolution.set(width, height);
+            app.update();
+            assert_eq!(app.world().resource::<UiScale>().0, scale);
         }
     }
 

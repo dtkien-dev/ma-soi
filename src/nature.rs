@@ -2,14 +2,16 @@
 
 use std::{
     collections::HashMap,
-    f32::consts::{FRAC_PI_2, PI},
+    f32::consts::{FRAC_PI_2, PI, TAU},
 };
 
 use bevy::{
+    asset::RenderAssetUsages,
     gltf::{Gltf, GltfMaterial, GltfMesh},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     math::Affine2,
+    mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 
@@ -23,6 +25,8 @@ const FILE: &str = "nature.glb";
 const GRASS_TILE: f32 = 7.0;
 /// Mỗi cụm gồm 9 bụi cỏ trong bán kính khoảng 1,5 m.
 const GRASS_CLUMPS: u32 = 260;
+/// Rừng già ngoài hàng rào, chỉ để nhìn.
+const OLD_TREES: u32 = 200;
 const TREE_MODELS: [&str; 5] = ["Pine1", "Tree1", "Pine2", "Pine1", "Tree2"];
 
 #[derive(Resource)]
@@ -74,6 +78,86 @@ fn grass_grows(at: Vec2) -> bool {
         })
 }
 
+fn stand(at: Vec2, height: f32, yaw: f32) -> Transform {
+    Transform::from_xyz(at.x, height, at.y).with_rotation(Quat::from_rotation_y(yaw))
+}
+
+/// Ba hàng cây to dần, bám theo hàng rào vuông.
+fn old_tree(i: u32) -> Transform {
+    let random = |seed: f32| (seed.sin() * 43_758.547).fract().abs();
+    let row = (i % 3) as f32;
+    let side = Vec2::from_angle(i as f32 * TAU / OLD_TREES as f32);
+    let distance = 64.0 + row * 5.0 + 3.0 * random(i as f32 + 0.7);
+    let at = side * distance / side.abs().max_element();
+    let size = 1.35 + 0.55 * random(i as f32 * 1.3 + 2.1) + 0.1 * row;
+    stand(at, 0.0, i as f32 * 1.7).with_scale(Vec3::splat(size))
+}
+
+/// Đất mòn quanh giếng, dọc lối đi và trước cửa: một lưới mờ dần ra mép, phủ lên cỏ.
+fn worn_ground() -> Mesh {
+    const DIRT: [f32; 3] = [0.2, 0.14, 0.075];
+    /// Vị trí theo bề ngang và độ đục.
+    const ACROSS: [(f32, f32); 5] = [
+        (-1.0, 0.0),
+        (-0.55, 0.6),
+        (0.0, 0.7),
+        (0.55, 0.6),
+        (1.0, 0.0),
+    ];
+    const STEPS: u32 = 16;
+    let (mut points, mut colors, mut indices) = (vec![], vec![], vec![]);
+    let mut add = |at: Vec2, alpha: f32| {
+        points.push([at.x, 0.0, at.y]);
+        colors.push([DIRT[0], DIRT[1], DIRT[2], alpha]);
+    };
+    for (band, house) in (0..).zip(0..HOUSES) {
+        for step in 0..=STEPS {
+            let from_well = 2.5 + 15.2 * step as f32 / STEPS as f32;
+            let wobble = (from_well * 1.9 + house as f32 * 2.3).sin();
+            let door = ((from_well - 15.0) / 2.0).clamp(0.0, 1.0);
+            let half = 1.35 + 0.25 * wobble + 0.7 * door;
+            let start = ((from_well - 2.5) / 2.0).min(1.0);
+            for (across, alpha) in ACROSS {
+                let x = path_bend(from_well) + across * half;
+                add(
+                    from_house(house, Vec2::new(x, from_well - HOUSE_RING)),
+                    alpha * start,
+                );
+            }
+            if step > 0 {
+                let row = band * (STEPS + 1) * 5 + step * 5;
+                for corner in row..row + 4 {
+                    let back = corner - 5;
+                    indices.extend([back, back + 1, corner, corner, back + 1, corner + 1]);
+                }
+            }
+        }
+    }
+    let first = HOUSES as u32 * (STEPS + 1) * 5;
+    const SIDES: u32 = 32;
+    for (ring, (radius, alpha)) in (0..).zip([(0.3, 0.7), (3.0, 0.65), (4.4, 0.0)]) {
+        for side in 0..SIDES {
+            let angle = side as f32 * TAU / SIDES as f32;
+            let wobble = 1.0 + 0.1 * (angle * 5.0).sin();
+            add(Vec2::from_angle(angle) * radius * wobble, alpha);
+            if ring > 0 {
+                let (here, next) = (ring * SIDES + side, ring * SIDES + (side + 1) % SIDES);
+                let quad = [here, here - SIDES, next, next, here - SIDES, next - SIDES];
+                indices.extend(quad.map(|corner| first + corner));
+            }
+        }
+    }
+    let up = vec![[0.0, 1.0, 0.0]; points.len()];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, up)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
 fn plant(
     mut nature: ResMut<Nature>,
     ground: Single<Entity, With<Ground>>,
@@ -81,6 +165,7 @@ fn plant(
     models: Res<Assets<GltfMesh>>,
     paints: Res<Assets<GltfMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut commands: Commands,
 ) {
@@ -99,6 +184,8 @@ fn plant(
         .and_then(|ground| looks.get(&ground.id()))
     {
         if let Some(mut look) = materials.get_mut(look) {
+            // Cỏ hơi úa. Tối hơn nữa thì vết máu chìm vào nền.
+            look.base_color = Color::srgb(0.95, 0.93, 0.86);
             look.uv_transform = Affine2::from_scale(Vec2::splat(GROUND_SIZE / GRASS_TILE));
         }
         commands
@@ -106,20 +193,56 @@ fn plant(
             .insert(MeshMaterial3d(look.clone()));
     }
 
-    let mut put = |name: &str, at: Vec2, height: f32, yaw: f32, extra: bool| {
+    commands.spawn((
+        Mesh3d(meshes.add(worn_ground())),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            perceptual_roughness: 0.95,
+            reflectance: 0.2,
+            alpha_mode: AlphaMode::Blend,
+            cull_mode: None,
+            ..default()
+        })),
+        NotShadowCaster,
+        // Dưới mặt đá lát, và cách vết máu gần 3 cm.
+        Transform::from_xyz(0.0, 0.002, 0.0),
+    ));
+
+    // Lá úa cho hợp không khí; rừng ngoài rào tối hơn, nhưng không tối nền trong làng.
+    let mut old_looks = HashMap::new();
+    for name in ["Pine", "Leaves", "Bark", "Grass"] {
+        let Some(paint) = gltf.named_materials.get(name) else {
+            continue;
+        };
+        let Some(mut look) = looks
+            .get(&paint.id())
+            .and_then(|look| materials.get_mut(look))
+        else {
+            continue;
+        };
+        look.base_color = Color::srgb(0.76, 0.78, 0.7);
+        let mut old = look.clone();
+        old.base_color = Color::srgb(0.46, 0.52, 0.46);
+        drop(look);
+        old_looks.insert(paint.id(), materials.add(old));
+    }
+
+    let mut put = |name: &str, place: Transform, extra: bool| {
         let model = gltf.named_meshes.get(name).and_then(|m| models.get(m));
         for part in model.iter().flat_map(|model| &model.primitives) {
+            // Chỉ rừng ngoài rào mới phóng to.
+            let far = place.scale.x > 1.0;
+            let looks = if far { &old_looks } else { &looks };
             let look = part.material.as_ref().and_then(|m| looks.get(&m.id()));
             let mut thing = commands.spawn((
                 Mesh3d(part.mesh.clone()),
                 MeshMaterial3d(look.cloned().unwrap_or_default()),
-                Transform::from_xyz(at.x, height, at.y).with_rotation(Quat::from_rotation_y(yaw)),
+                place,
             ));
-            // Bóng của cỏ và đá lát không ai thấy mà vẫn tốn một lượt vẽ mỗi tầng bóng.
-            if name.starts_with("Grass") || name.starts_with("Path") {
+            // Bóng của những thứ này không ai thấy mà vẫn tốn một lượt vẽ mỗi tầng bóng.
+            if far || name.starts_with("Grass") || name.starts_with("Path") {
                 thing.insert(NotShadowCaster);
             }
-            if TREE_MODELS.contains(&name) {
+            if !far && TREE_MODELS.contains(&name) {
                 thing.insert(Canopy);
             }
             if extra {
@@ -131,20 +254,28 @@ fn plant(
     for i in 0..TREES {
         let at = tree_spot(i);
         let yaw = i as f32 * 1.7;
-        put(TREE_MODELS[i as usize % 5], at, 0.0, yaw, false);
+        put(TREE_MODELS[i as usize % 5], stand(at, 0.0, yaw), false);
         // Bụi và đá cao chưa tới nửa mét, nép vào gốc cây nên không thành chỗ nấp mới.
         let beside = at + Vec2::from_angle(yaw) * 1.1;
         match i % 7 {
-            0 | 3 => put("Bush", beside, 0.0, yaw, false),
-            1 => put("Rock1", beside, 0.0, yaw, false),
-            5 => put("Rock2", beside, 0.0, yaw, false),
+            0 | 3 => put("Bush", stand(beside, 0.0, yaw), false),
+            1 => put("Rock1", stand(beside, 0.0, yaw), false),
+            5 => put("Rock2", stand(beside, 0.0, yaw), false),
             _ => {}
         }
+    }
+    for i in 0..OLD_TREES {
+        let model = if i % 4 == 3 {
+            "Tree2"
+        } else {
+            ["Pine1", "Pine2"][i as usize % 2]
+        };
+        put(model, old_tree(i), false);
     }
     for house in 0..HOUSES {
         let side = if house % 2 == 0 { 3.6 } else { -3.6 };
         let at = from_house(house, Vec2::new(side, 1.7));
-        put("Bush", at, 0.0, house as f32, false);
+        put("Bush", stand(at, 0.0, house as f32), false);
 
         let along = from_house(house, Vec2::NEG_Y).to_angle();
         for step in 0..8 {
@@ -154,7 +285,7 @@ fn plant(
             let turn = FRAC_PI_2 - along + PI * (step % 2) as f32;
             // Hai lối kề nhau chồng mép ở quanh giếng, lệch 1 mm để không nhấp nháy.
             let height = 0.001 * (house % 2) as f32;
-            put(model, from_house(house, local), height, turn, false);
+            put(model, stand(from_house(house, local), height, turn), false);
         }
     }
     for i in 0..GRASS_CLUMPS {
@@ -162,7 +293,7 @@ fn plant(
         let at = Vec2::from_angle(i as f32 * 2.399_963 + 0.5) * radius;
         if grass_grows(at) {
             let model = if i % 3 == 0 { "Grass2" } else { "Grass1" };
-            put(model, at, 0.0, i as f32, i % 2 == 1);
+            put(model, stand(at, 0.0, i as f32), i % 2 == 1);
         }
     }
 }
@@ -180,11 +311,15 @@ pub fn looks(
             continue;
         };
         let texture = paint.base_color_texture.clone();
-        if let Some(mut image) = texture.as_ref().and_then(|texture| images.get_mut(texture)) {
-            add_mips(&mut image);
+        let bumps = paint.normal_map_texture.clone();
+        for picture in [&texture, &bumps].into_iter().flatten() {
+            if let Some(mut image) = images.get_mut(picture) {
+                add_mips(&mut image);
+            }
         }
         let look = materials.add(StandardMaterial {
             base_color_texture: texture,
+            normal_map_texture: bumps,
             perceptual_roughness: 0.95,
             reflectance: 0.2,
             alpha_mode: paint.alpha_mode,
@@ -227,7 +362,7 @@ fn open_canopies(
 }
 
 /// PNG không có mipmap và Bevy không tự tạo, thiếu thì cỏ và lá ở xa nhấp nháy khi di chuyển.
-fn add_mips(image: &mut Image) {
+pub fn add_mips(image: &mut Image) {
     let (mut width, mut height) = (image.width() as usize, image.height() as usize);
     let Some(data) = &mut image.data else { return };
     if data.len() != width * height * 4 {
@@ -266,10 +401,7 @@ fn add_mips(image: &mut Image) {
 
 #[cfg(test)]
 mod tests {
-    use bevy::{
-        asset::RenderAssetUsages,
-        render::render_resource::{Extent3d, TextureDimension, TextureFormat},
-    };
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
     use super::*;
 

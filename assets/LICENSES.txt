@@ -1,6 +1,7 @@
 All third-party material in villager.glb, villager_f.glb, wolf.glb, nature.glb and
 village.glb is CC0 1.0 Universal (public domain dedication): https://creativecommons.org/publicdomain/zero/1.0/
-Attribution is not required. Author of every source: Quaternius (https://quaternius.com)
+Attribution is not required. Author of every source: Quaternius (https://quaternius.com),
+except where another author is named.
 
 villager.glb, villager_f.glb
   - Modular Character Outfits - Fantasy [Standard, free] (Legacy "Peasant" outfits, textures)
@@ -32,13 +33,20 @@ village.glb
   - "Well", via Poly Pizza
     https://poly.pizza/m/QlqncKYxXb
     License checked on the model page (CC0 1.0); the GLB itself carries no license file.
-  - Flame, claw marks, bars and the broken door were made for this game by a script.
+  - Halloween Bits 1.0 [free] by Kay Lousberg (gravestones, grave crosses, lantern, texture)
+    https://kaylousberg.itch.io/halloween-bits
+    License checked on the pack page (CC0 1.0) and in the license file inside the pack.
+  - Flame, claw marks, bars, the broken door, the palisade, crow and scarecrow were made for this
+    game by a script; the palisade wood is recoloured from the Medieval Village MegaKit.
 
 Changes: parts combined, polygons reduced, textures resized and recoloured, clips retargeted
 and trimmed, wolf rescaled to half size.
 In nature.glb: leaf cards thinned out, vertex colours replaced, stones flattened, textures recoloured.
 In village.glb: props resized and merged per house, stall side curtains removed, walls and door
 resized, windows shuttered, well retextured and lidded, textures recoloured.
+
+blood.png, blood_normal.png
+  - Generated for this game by a script; no third-party source.
 
 fonts/AlegreyaSans-Medium.ttf, fonts/GrenzeGotisch.ttf
   - Alegreya Sans, by The Alegreya Sans Project Authors

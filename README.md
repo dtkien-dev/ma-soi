@@ -1,6 +1,9 @@
 <h1><img src="assets/logo.png" width="480" alt="Ma Sói"></h1>
 
 Game hành động góc nhìn thứ 3 theo luật Ma Sói, viết bằng Rust và Bevy 0.20.
+
+**16+** · Có máu và yếu tố kinh dị (tự đánh giá, không phải nhãn chính thức).
+
 Một ván có 8 nhân vật, trong đó 2 là sói. Chỗ thiếu người do bot đóng, bot cũng có thể là sói.
 
 ## Tải game
@@ -65,7 +68,7 @@ pha; bấm H để tắt hoặc bật.
 - Chỉ đánh được sói đang hiện hình hoặc người bị truy nã. Đánh người khác thì tự mất máu, trừ lúc
   cả làng đang truy nã hoặc bạn đang được Kỵ sĩ hiệu triệu.
 - Phiếu kín: ai cũng thấy tổng số phiếu của từng người, nhưng chỉ thấy lá phiếu của chính mình.
-- Sói vừa cắn xong thì nhỏ máu: 3 giây đầu thành vệt dày, đủ để biết nó chạy về hướng nào, rồi thưa dần
+- Sói vừa cắn xong thì nhỏ máu: 3 giây đầu thành vệt dày, đuôi vệt chỉ hướng nó chạy, rồi thưa dần
   và hết sau 10 giây. Sói bấm E cạnh giếng giữa làng để rửa thì hết nhỏ máu ngay, nhưng ở gần sẽ nghe
   tiếng nước và còn lại một vết máu bên giếng.
 - Người chết theo dõi người còn sống và gây tiếng động được.
@@ -97,12 +100,13 @@ ngay. Trong lúc mở bảng, nhân vật đứng yên nhưng ván chơi vẫn c
 
 | Mục | Lựa chọn |
 |---|---|
-| Chất lượng | Nhẹ: không bóng, không khử răng cưa, bớt cỏ, vẽ tối đa 720 dòng. Vừa (mặc định): có bóng. Đẹp: bóng nét, khử răng cưa, quầng sáng quanh lửa và mặt trăng |
+| Chất lượng | Nhẹ: không bóng, không khử răng cưa, bớt cỏ, vẽ tối đa 720 dòng. Vừa (mặc định): có bóng, khử răng cưa. Đẹp: bóng nét, quầng sáng quanh lửa và mặt trăng |
 | Khung hình | Tối đa 30, 60 (mặc định) hoặc không giới hạn |
 | Âm lượng | Tắt tiếng, 25%, 50%, 75%, 100% |
 | Độ nhạy chuột | 50% đến 200% |
 | Màn hình | Cửa sổ hoặc toàn màn hình |
 | Hướng dẫn | Bật (mặc định) hoặc tắt. Tắt thì ẩn thẻ nhắc việc và khung nhắc phím |
+| Máu | Đầy đủ (mặc định) hoặc giảm: máu màu nâu xám, không bóng, không loang. Cỡ vết và độ sáng giữ nguyên vì máu là manh mối |
 
 Máy yếu hoặc nóng thì chọn Nhẹ và 30 khung hình. Cài đặt được lưu ở `ma-soi/settings.txt` trong
 `~/Library/Preferences` (macOS), `%LOCALAPPDATA%` (Windows) hoặc `~/.config` (Linux); xóa file này
@@ -128,9 +132,10 @@ cho Linux và Windows (trong Git Bash). Mỗi lần push lên `master`, `.github
 Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `round.rs` là luật
 ván chơi, `combat.rs` là đòn đánh và tuyệt chiêu, `bots.rs` là bot, `village.rs` là bản đồ và cửa,
 `houses.rs` là hình nhà cửa và đồ vật, `nature.rs` là hình cây cỏ, `clock.rs` là giờ giấc và bầu trời,
-`settings.rs` là cài đặt, `guide.rs` là hướng dẫn chơi, `avatar.rs` là nhân vật và hoạt ảnh.
+`settings.rs` là cài đặt, `guide.rs` là hướng dẫn chơi, `avatar.rs` là nhân vật và hoạt ảnh,
+`blood.rs` là hình vết máu.
 
-Mô hình nhân vật, nhà cửa, đồ vật và cây cỏ nằm trong `assets/`, do Quaternius làm, giấy phép CC0; hai font chữ theo
+Mô hình nhân vật, nhà cửa, đồ vật và cây cỏ nằm trong `assets/`, do Quaternius và Kay Lousberg (bia mộ) làm, giấy phép CC0; hai font chữ theo
 giấy phép OFL (xem `assets/LICENSES.txt`).
 Thư mục này phải nằm cạnh file chạy.
 

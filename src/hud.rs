@@ -364,6 +364,13 @@ fn setup(mut commands: Commands) {
                     });
             }
             menu.spawn((Notice, Text::default(), font(18.0)));
+            menu.spawn((
+                Text::new(
+                    "16+ · Có máu và yếu tố kinh dị (tự đánh giá, không phải nhãn chính thức)",
+                ),
+                font(16.0),
+                TextColor(PARCHMENT),
+            ));
         });
 }
 

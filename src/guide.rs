@@ -147,7 +147,7 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
         &[
             (
                 "Vệt máu",
-                "Cắn xong, sói nhỏ máu trên đường chạy, lúc đầu dày rồi thưa dần. Dấu vết còn tới hoàng hôn.",
+                "Cắn xong, sói nhỏ máu trên đường chạy, đuôi vệt chỉ hướng nó chạy. Dấu vết còn tới hoàng hôn.",
             ),
             (
                 "Cạnh giếng",

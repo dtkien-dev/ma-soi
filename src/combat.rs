@@ -40,6 +40,8 @@ const REINFORCED_DOOR: u8 = 5;
 /// Vệt máu dày trong vài giây đầu, đủ chỉ hướng sói chạy, rồi chỉ còn vài giọt thưa.
 const BLEED_TIME: f32 = 10.0;
 const BLEED_THIN: f32 = 7.0;
+/// Vết rửa cách tâm giếng chừng này (m).
+const WASH_SPOT: f32 = 2.0;
 
 /// Điều nhân vật muốn làm trong khung hình này. Số thực là góc nhìn quanh trục Y.
 #[derive(Component, Default)]
@@ -598,13 +600,13 @@ fn use_tools(
             }
             // Tiếng nước phát từ giếng, và chỉ để lại máu: cả làng biết có sói rửa, không biết là ai.
             noises.write(Noise::Splash.at(Vec3::Y));
-            let side = at.xz().normalize_or(Vec2::X) * 2.0;
+            let side = at.xz().normalize_or(Vec2::X) * WASH_SPOT;
             commands.spawn((
                 Replicated,
                 Blood,
                 Pose {
                     at: Vec3::new(side.x, 0.02, side.y),
-                    yaw: 0.0,
+                    yaw: at.x.atan2(at.z),
                 },
             ));
             // `Err` vì không tốn lượt đồ dùng.
@@ -656,6 +658,11 @@ fn use_tools(
     }
 }
 
+/// Vết máu này do rửa ở giếng để lại, không phải giọt rơi khi chạy.
+pub fn washed(at: Vec3) -> bool {
+    (at.xz().length() - WASH_SPOT).abs() < 0.001
+}
+
 fn pass_time(
     time: Res<Time>,
     mut avatars: Query<(&mut Status, &Attack, &mut Aura, &Transform)>,
@@ -680,7 +687,8 @@ fn pass_time(
                     Blood,
                     Pose {
                         at: body.translation.with_y(0.02),
-                        yaw: 0.0,
+                        // Vệt chỉ theo hướng thân, chính là hướng sói đang chạy.
+                        yaw: body.rotation.to_euler(EulerRot::YXZ).0,
                     },
                 ));
             }
