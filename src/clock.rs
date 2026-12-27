@@ -7,7 +7,7 @@ use bevy_replicon::prelude::*;
 use crate::{
     net::{Mode, Server},
     round::{Round, Stage},
-    settings::{Quality, Settings},
+    settings::{Panel, Quality, Settings},
 };
 use bevy::{
     asset::RenderAssetUsages,
@@ -318,11 +318,13 @@ fn tick(
     keys: Res<ButtonInput<KeyCode>>,
     mode: Res<Mode>,
     round: Single<&Round>,
+    panel: Query<(), With<Panel>>,
     mut world_time: ResMut<Time<Virtual>>,
     mut clock: ResMut<Clock>,
 ) {
     let playing = round.stage == Stage::Playing;
-    let skipping = playing && *mode == Mode::Solo && keys.pressed(KeyCode::KeyT);
+    let skipping =
+        playing && *mode == Mode::Solo && keys.pressed(KeyCode::KeyT) && panel.is_empty();
     let (clock_speed, world_speed) = match clock.phase() {
         _ if !skipping => (1.0, 1.0),
         Phase::Day | Phase::Dawn => (SKIP_CLOCK, 1.0),

@@ -15,6 +15,7 @@ lipo -create "target/$arm/release/ma-soi" "target/$intel/release/ma-soi" \
     -output "$app/Contents/MacOS/ma-soi"
 # Bevy tìm assets/ cạnh file chạy, còn codesign đòi dữ liệu phải nằm trong Resources.
 cp -R assets "$app/Contents/Resources/assets"
+cp icons/icon.icns "$app/Contents/Resources/icon.icns"
 ln -s ../Resources/assets "$app/Contents/MacOS/assets"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -24,6 +25,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleName</key><string>Ma Sói</string>
     <key>CFBundleIdentifier</key><string>local.ma-soi</string>
     <key>CFBundleExecutable</key><string>ma-soi</string>
+    <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>NSHighResolutionCapable</key><true/>

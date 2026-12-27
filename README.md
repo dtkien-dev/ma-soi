@@ -1,4 +1,4 @@
-# Ma Sói
+<h1><img src="assets/logo.png" width="480" alt="Ma Sói"></h1>
 
 Game hành động góc nhìn thứ 3 theo luật Ma Sói, viết bằng Rust và Bevy 0.20.
 Một ván có 8 nhân vật, trong đó 2 là sói. Chỗ thiếu người do bot đóng, bot cũng có thể là sói.
@@ -36,6 +36,8 @@ Mọi bản đã đăng nằm ở [trang phát hành](https://github.com/dtkien-
 1. Giải nén và mở: `tar -xzf ma-soi-linux-x86_64.tar.gz && ./ma-soi/ma-soi`.
 2. Cần glibc 2.39 trở lên (Ubuntu 24.04 hoặc mới hơn), trình điều khiển Vulkan (`mesa-vulkan-drivers`
    hoặc của NVIDIA), ALSA, udev, fontconfig, thư viện Wayland và một font có dấu tiếng Việt.
+3. Muốn có icon trong menu ứng dụng: sửa hai đường dẫn trong `ma-soi.desktop` rồi chép file đó vào
+   `~/.local/share/applications/`.
 
 Chưa có bản cho trình duyệt và điện thoại.
 
@@ -45,6 +47,9 @@ Chưa có bản cho trình duyệt và điện thoại.
 - **Cùng bạn bè:** một người chọn "Mở phòng" và đọc địa chỉ IP trên màn hình; người khác gõ địa chỉ
   đó ở menu rồi bấm Enter. Mọi người phải cùng mạng LAN và cùng phiên bản game. Muốn chơi qua
   Internet, chủ phòng phải mở cổng UDP 7777. Nên gọi thoại vì game chưa có khung chat.
+
+Lần đầu chơi thì mở "Hướng dẫn chơi" ở menu. Trong ván, thẻ giấy bên phải nhắc vai của bạn nên làm gì ở từng
+pha; bấm H để tắt hoặc bật.
 
 ## Một ngày trong làng
 
@@ -83,12 +88,12 @@ Bấm chuột để xoay camera, Esc thả chuột, Esc lần nữa mở hoặc 
 Q tuyệt chiêu của vai, R bình độc (chỉ Phù thủy), 1-8 bỏ phiếu hoặc tố cáo (Tiên tri ban đêm: soi), Enter bỏ qua ngày.
 E là đồ dùng vai nào cũng có: gia cố cửa (ngày) hoặc ném đuốc làm chậm sói (đêm).
 Góc dưới màn hình chỉ hiện những phím dùng được ngay lúc đó.
-Chơi một mình thì giữ T để tua thời gian.
+H tắt hoặc bật lời hướng dẫn và nhắc phím. Chơi một mình thì giữ T để tua thời gian.
 
 ## Cài đặt
 
 Mở bằng nút "Cài đặt" ở menu, hoặc bấm Esc khi chuột đã thả. Bấm vào một mục để đổi, có hiệu lực
-ngay. Ván chơi vẫn chạy trong lúc mở bảng.
+ngay. Trong lúc mở bảng, nhân vật đứng yên nhưng ván chơi vẫn chạy.
 
 | Mục | Lựa chọn |
 |---|---|
@@ -97,6 +102,7 @@ ngay. Ván chơi vẫn chạy trong lúc mở bảng.
 | Âm lượng | Tắt tiếng, 25%, 50%, 75%, 100% |
 | Độ nhạy chuột | 50% đến 200% |
 | Màn hình | Cửa sổ hoặc toàn màn hình |
+| Hướng dẫn | Bật (mặc định) hoặc tắt. Tắt thì ẩn thẻ nhắc việc và khung nhắc phím |
 
 Máy yếu hoặc nóng thì chọn Nhẹ và 30 khung hình. Cài đặt được lưu ở `ma-soi/settings.txt` trong
 `~/Library/Preferences` (macOS), `%LOCALAPPDATA%` (Windows) hoặc `~/.config` (Linux); xóa file này
@@ -122,7 +128,7 @@ cho Linux và Windows (trong Git Bash). Mỗi lần push lên `master`, `.github
 Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `round.rs` là luật
 ván chơi, `combat.rs` là đòn đánh và tuyệt chiêu, `bots.rs` là bot, `village.rs` là bản đồ và cửa,
 `houses.rs` là hình nhà cửa và đồ vật, `nature.rs` là hình cây cỏ, `clock.rs` là giờ giấc và bầu trời,
-`settings.rs` là cài đặt, `avatar.rs` là nhân vật và hoạt ảnh.
+`settings.rs` là cài đặt, `guide.rs` là hướng dẫn chơi, `avatar.rs` là nhân vật và hoạt ảnh.
 
 Mô hình nhân vật, nhà cửa, đồ vật và cây cỏ nằm trong `assets/`, do Quaternius làm, giấy phép CC0; hai font chữ theo
 giấy phép OFL (xem `assets/LICENSES.txt`).

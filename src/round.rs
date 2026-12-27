@@ -23,7 +23,7 @@ const WOLVES: usize = 2;
 const KILLS_PER_NIGHT: u32 = 1;
 /// Đêm còn lại bao lâu sau khi bầy đã ăn. Lâu hơn hẳn thời gian nhỏ máu, để chỗ vệt máu dừng không
 /// phải là chỗ sói hóa lại thành người.
-const AFTER_FEAST: f32 = 20.0;
+pub const AFTER_FEAST: f32 = 20.0;
 /// Hoàng hôn 90 giây: họp làng, truy nã, rồi còn lại để về nhà.
 pub const VOTE_TIME: f32 = 30.0;
 pub const HUNT_END: f32 = 65.0;

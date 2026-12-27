@@ -22,7 +22,9 @@ use bevy::{
 
 use crate::{
     clock::{font, title},
+    guide::open_book,
     hud::{Menu, button},
+    net::{Mode, News},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +40,7 @@ const FRAME_LIMITS: [u8; 3] = [30, 60, 0];
 const VOLUMES: [u8; 5] = [0, 25, 50, 75, 100];
 const MOUSE_SPEEDS: [u8; 5] = [50, 75, 100, 150, 200];
 const SCREENS: [bool; 2] = [false, true];
+const GUIDES: [bool; 2] = [true, false];
 
 /// Mức Nhẹ vẽ thế giới tối đa chừng này dòng rồi phóng to; chữ vẫn vẽ ở độ phân giải thật.
 /// Không dùng scale factor của cửa sổ vì nó chỉ thu nhỏ chữ, số điểm ảnh phải vẽ không đổi.
@@ -53,6 +56,8 @@ pub struct Settings {
     /// Phần trăm so với độ nhạy gốc.
     pub mouse_speed: u8,
     fullscreen: bool,
+    /// Có hiện lời hướng dẫn và nhắc phím khi chơi không.
+    pub guide: bool,
 }
 
 impl Default for Settings {
@@ -63,6 +68,7 @@ impl Default for Settings {
             volume: 100,
             mouse_speed: 100,
             fullscreen: false,
+            guide: true,
         }
     }
 }
@@ -79,6 +85,7 @@ impl Settings {
                 "volume" => read(&VOLUMES, value, &mut settings.volume),
                 "mouse_speed" => read(&MOUSE_SPEEDS, value, &mut settings.mouse_speed),
                 "fullscreen" => read(&SCREENS, value, &mut settings.fullscreen),
+                "guide" => read(&GUIDES, value, &mut settings.guide),
                 _ => {}
             }
         }
@@ -106,8 +113,13 @@ impl Settings {
         fs::write(
             file,
             format!(
-                "quality={:?}\nframe_limit={}\nvolume={}\nmouse_speed={}\nfullscreen={}\n",
-                self.quality, self.frame_limit, self.volume, self.mouse_speed, self.fullscreen
+                "quality={:?}\nframe_limit={}\nvolume={}\nmouse_speed={}\nfullscreen={}\nguide={}\n",
+                self.quality,
+                self.frame_limit,
+                self.volume,
+                self.mouse_speed,
+                self.fullscreen,
+                self.guide
             ),
         )
     }
@@ -128,10 +140,16 @@ fn next<T: Copy + PartialEq>(steps: &[T], value: &mut T) {
 #[derive(Resource)]
 pub struct SettingsFile(pub PathBuf);
 
-/// Bảng có nên mở không. Bảng thật chỉ hiện hay mất ở cuối khung hình, để cú bấm "Đóng" vẫn
-/// được tính là bấm vào bảng chứ không khóa chuột.
-#[derive(Resource, Default)]
-pub struct SettingsOpen(pub bool);
+/// Bảng nào nên mở. Bảng thật chỉ hiện hay mất ở cuối khung hình, để cú bấm "Đóng" vẫn được tính
+/// là bấm vào bảng chứ không khóa chuột.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub enum Open {
+    #[default]
+    Nothing,
+    Settings,
+    /// Trang của bảng Hướng dẫn chơi.
+    Guide(usize),
+}
 
 #[derive(Component)]
 pub struct Panel;
@@ -142,6 +160,8 @@ enum Item {
     Volume,
     MouseSpeed,
     Fullscreen,
+    Guide,
+    HowTo,
     Close,
 }
 /// Camera và tấm hình phóng to thế giới ở mức Nhẹ.
@@ -150,17 +170,18 @@ struct Upscale;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Settings>()
-        .init_resource::<SettingsOpen>()
+        .init_resource::<Open>()
         .add_systems(
             Update,
             (
                 escape.before(crate::player::grab_mouse),
+                guide_key.run_if(|mode: Res<Mode>| *mode != Mode::Menu),
                 label_panel,
                 (apply_graphics, apply_volume).run_if(resource_changed::<Settings>),
                 limit_resolution.run_if(resource_exists::<Assets<Image>>),
             ),
         )
-        .add_systems(Last, show_panel.run_if(resource_changed::<SettingsOpen>));
+        .add_systems(Last, show_panel.run_if(resource_changed::<Open>));
 }
 
 pub fn panel_closed(panel: Query<(), With<Panel>>) -> bool {
@@ -168,18 +189,33 @@ pub fn panel_closed(panel: Query<(), With<Panel>>) -> bool {
 }
 
 /// Esc lần đầu thả chuột; khi chuột đã thả thì mở hoặc đóng bảng.
-fn escape(
-    keys: Res<ButtonInput<KeyCode>>,
-    cursor: Single<&CursorOptions>,
-    mut open: ResMut<SettingsOpen>,
-) {
+fn escape(keys: Res<ButtonInput<KeyCode>>, cursor: Single<&CursorOptions>, mut open: ResMut<Open>) {
     if keys.just_pressed(KeyCode::Escape) && cursor.grab_mode == CursorGrabMode::None {
-        open.0 = !open.0;
+        *open = if *open == Open::Nothing {
+            Open::Settings
+        } else {
+            Open::Nothing
+        };
+    }
+}
+
+fn guide_key(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands) {
+    if keys.just_pressed(KeyCode::KeyH) {
+        commands.queue(|world: &mut World| {
+            choose(world, Item::Guide);
+            let text = if world.resource::<Settings>().guide {
+                "Đã bật hướng dẫn."
+            } else {
+                "Đã tắt hướng dẫn. Bấm H để bật lại."
+            };
+            // `News` ghi thẳng, không qua `ToClients`, nên chỉ hiện trên máy này.
+            world.write_message(News(text.into()));
+        });
     }
 }
 
 fn show_panel(
-    open: Res<SettingsOpen>,
+    open: Res<Open>,
     panels: Query<Entity, With<Panel>>,
     mut menus: Query<&mut Visibility, With<Menu>>,
     mut commands: Commands,
@@ -188,14 +224,16 @@ fn show_panel(
         commands.entity(panel).despawn();
     }
     for mut menu in &mut menus {
-        *menu = if open.0 {
-            Visibility::Hidden
-        } else {
+        *menu = if *open == Open::Nothing {
             Visibility::Inherited
+        } else {
+            Visibility::Hidden
         };
     }
-    if !open.0 {
-        return;
+    match *open {
+        Open::Nothing => return,
+        Open::Guide(page) => return open_book(&mut commands, page),
+        Open::Settings => {}
     }
     commands
         .spawn((
@@ -207,7 +245,7 @@ fn show_panel(
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                row_gap: px(14),
+                row_gap: px(10),
                 ..default()
             },
             BackgroundColor(Color::srgba(0.02, 0.02, 0.06, 0.6)),
@@ -221,6 +259,8 @@ fn show_panel(
                 Item::Volume,
                 Item::MouseSpeed,
                 Item::Fullscreen,
+                Item::Guide,
+                Item::HowTo,
                 Item::Close,
             ] {
                 panel
@@ -234,8 +274,13 @@ fn show_panel(
 }
 
 fn choose(world: &mut World, item: Item) {
-    if item == Item::Close {
-        world.resource_mut::<SettingsOpen>().0 = false;
+    let leave_for = match item {
+        Item::Close => Some(Open::Nothing),
+        Item::HowTo => Some(Open::Guide(0)),
+        _ => None,
+    };
+    if let Some(open) = leave_for {
+        world.insert_resource(open);
         return;
     }
     let mut settings = world.resource_mut::<Settings>();
@@ -245,7 +290,8 @@ fn choose(world: &mut World, item: Item) {
         Item::Volume => next(&VOLUMES, &mut settings.volume),
         Item::MouseSpeed => next(&MOUSE_SPEEDS, &mut settings.mouse_speed),
         Item::Fullscreen => next(&SCREENS, &mut settings.fullscreen),
-        Item::Close => {}
+        Item::Guide => next(&GUIDES, &mut settings.guide),
+        Item::HowTo | Item::Close => {}
     }
     if let Some(file) = world.get_resource::<SettingsFile>()
         && let Err(error) = world.resource::<Settings>().save(&file.0)
@@ -276,6 +322,9 @@ fn label_panel(
             Item::MouseSpeed => format!("Độ nhạy chuột: {}%", settings.mouse_speed),
             Item::Fullscreen if settings.fullscreen => "Màn hình: Toàn màn hình".into(),
             Item::Fullscreen => "Màn hình: Cửa sổ".into(),
+            Item::Guide if settings.guide => "Hướng dẫn: Bật (H)".into(),
+            Item::Guide => "Hướng dẫn: Tắt (H)".into(),
+            Item::HowTo => "Xem cách chơi".into(),
             Item::Close => "Đóng (Esc)".into(),
         };
         for &child in children {
@@ -468,6 +517,7 @@ mod tests {
             Item::Volume,
             Item::MouseSpeed,
             Item::Fullscreen,
+            Item::Guide,
         ] {
             choose(&mut world, item);
         }
@@ -477,6 +527,7 @@ mod tests {
             volume: 0,
             mouse_speed: 150,
             fullscreen: true,
+            guide: false,
         };
         assert_eq!(*world.resource::<Settings>(), expected);
         assert_eq!(Settings::load(&temp.file()), expected);

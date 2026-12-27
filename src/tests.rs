@@ -32,7 +32,7 @@ use crate::{
     net::{Input, Mode, Order, You},
     player::OrbitCamera,
     round::{Human, Role, Round, SLOTS, Stage, Wish},
-    settings::{Panel, SettingsOpen},
+    settings::{Open, Panel, Settings},
     sound::{Noise, Sound},
     village::{Door, from_house, house_of, to_house},
 };
@@ -147,6 +147,15 @@ impl Game {
         });
     }
 
+    /// Nhấn rồi nhả một phím như người thật.
+    fn tap(&mut self, key_code: KeyCode) {
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            self.key(key_code, state);
+            self.run(1.0 / 60.0);
+        }
+        self.run(1.0 / 60.0);
+    }
+
     fn click(&mut self) {
         let window = self.window;
         for state in [ButtonState::Pressed, ButtonState::Released] {
@@ -245,6 +254,29 @@ impl Game {
             .query::<&Text>()
             .iter(world)
             .any(|text| text.0.contains(part))
+    }
+
+    /// Như `sees`, nhưng bỏ qua chữ nằm trong khung đang bị giấu.
+    fn reads(&mut self, part: &str) -> bool {
+        let world = self.app.world_mut();
+        let mut texts = world.query::<(Entity, &Text)>();
+        texts
+            .iter(world)
+            .filter(|(_, text)| text.0.contains(part))
+            .any(|(entity, _)| {
+                let mut parts = std::iter::successors(Some(entity), |&at| {
+                    world.get::<ChildOf>(at).map(ChildOf::parent)
+                });
+                parts.all(|at| {
+                    world
+                        .get::<Node>(at)
+                        .is_none_or(|node| node.display != Display::None)
+                })
+            })
+    }
+
+    fn open(&self) -> Open {
+        *self.app.world().resource::<Open>()
     }
 
     fn blood(&mut self) -> Vec<Vec2> {
@@ -412,7 +444,7 @@ fn clicking_the_settings_panel_never_strikes_or_grabs_the_mouse() {
     assert!(game.world().resource::<Clock>().0 > clock, "ván vẫn chạy");
 
     // Bấm "Đóng" nhanh tới mức nhấn và nhả nằm trong cùng một khung hình.
-    game.world().resource_mut::<SettingsOpen>().0 = false;
+    game.world().insert_resource(Open::Nothing);
     game.click();
     assert_eq!(
         (grab(&mut game), panels(&mut game)),
@@ -420,6 +452,161 @@ fn clicking_the_settings_panel_never_strikes_or_grabs_the_mouse() {
     );
     game.click();
     assert_eq!(grab(&mut game), CursorGrabMode::Locked);
+}
+
+#[test]
+fn reading_a_panel_never_moves_you_or_wastes_a_skill() {
+    for panel in [Open::Settings, Open::Guide(0)] {
+        let mut game = Game::solo(Role::Seer);
+        game.freeze_bots();
+        let (me, window) = (game.me(), game.window);
+        game.set_clock(NIGHT + 1.0);
+        game.aim(Vec2::new(8.0, 30.0), Vec2::new(8.0, 0.0));
+        game.key(KeyCode::KeyW, ButtonState::Pressed);
+        game.run(0.5);
+        game.world()
+            .get_mut::<CursorOptions>(window)
+            .unwrap()
+            .grab_mode = CursorGrabMode::None;
+        game.world().insert_resource(panel);
+        // Vẫn đang giữ W lúc bảng mở ra.
+        game.run(0.5);
+        let at = game.at(me);
+        for key in [
+            KeyCode::KeyQ,
+            KeyCode::KeyE,
+            KeyCode::KeyR,
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Enter,
+            KeyCode::Space,
+        ] {
+            game.tap(key);
+        }
+        game.click();
+        game.run(0.5);
+        assert!(game.at(me).distance(at) < 0.1, "vẫn đi khi mở {panel:?}");
+        assert_eq!(game.open(), panel);
+
+        // Đóng rồi thì không có gì bấm lúc nãy được làm bù.
+        game.key(KeyCode::KeyW, ButtonState::Released);
+        game.run(0.1);
+        game.tap(KeyCode::Escape);
+        game.run(0.5);
+        assert_eq!(game.open(), Open::Nothing);
+        assert_eq!(game.get::<Attack>(me), Attack::Ready);
+        let you = game.app.world().resource::<You>();
+        assert!(you.skill_ready && you.tool_ready);
+        assert_eq!(you.seen, [None; SLOTS as usize]);
+        assert!(game.at(me).distance(at) < 0.1);
+        let grab = game.world().get::<CursorOptions>(window).unwrap().grab_mode;
+        assert_eq!(grab, CursorGrabMode::None);
+    }
+}
+
+#[test]
+fn the_guide_opens_from_the_menu_and_turns_pages() {
+    let mut game = Game::new(Mode::Menu);
+    let window = game.window;
+    game.world()
+        .get_mut::<CursorOptions>(window)
+        .unwrap()
+        .grab_mode = CursorGrabMode::None;
+    game.run(0.1);
+    assert!(game.sees("Hướng dẫn chơi") && !game.sees("Ngôi làng"));
+    game.world().insert_resource(Open::Guide(0));
+    game.run(0.1);
+    assert!(game.sees("Ngôi làng"));
+    game.tap(KeyCode::ArrowLeft);
+    assert_eq!(game.open(), Open::Guide(0));
+    for heading in ["Họp làng", "Lưu ý", "Di chuyển", "Vệt máu", "Vệt máu"] {
+        game.tap(KeyCode::ArrowRight);
+        assert!(game.sees(heading), "thiếu trang có {heading}");
+    }
+    assert!(!game.sees("Ngôi làng"), "chỉ hiện một trang");
+    game.tap(KeyCode::ArrowLeft);
+    assert!(game.sees("Di chuyển"));
+
+    game.tap(KeyCode::Enter);
+    assert_eq!(*game.app.world().resource::<Mode>(), Mode::Menu);
+    game.tap(KeyCode::Escape);
+    assert_eq!(game.open(), Open::Nothing);
+    assert!(!game.sees("Di chuyển"));
+    game.tap(KeyCode::Enter);
+    assert_eq!(*game.app.world().resource::<Mode>(), Mode::Solo);
+}
+
+#[test]
+fn guide_card_introduces_the_role_then_follows_the_phase() {
+    let mut game = Game::solo(Role::Seer);
+    game.freeze_bots();
+    assert!(game.reads("Bạn là Tiên tri"));
+    game.run(15.0);
+    assert!(!game.reads("Bạn là Tiên tri"), "thẻ mở màn tự ẩn");
+
+    game.set_clock(NIGHT + 1.0);
+    assert!(game.reads("Chọn kẻ đáng ngờ nhất"));
+    game.run(9.0);
+    assert!(!game.reads("Chọn kẻ đáng ngờ nhất"), "đọc xong thì tự ẩn");
+    let me = game.me();
+    let mine = game.get::<Avatar>(me).0;
+    game.order(Order::Vote((mine + 1) % SLOTS));
+    assert!(game.reads("Kết quả đã ghi trong danh sách"));
+    assert!(game.reads("Đang soi, đứng yên"));
+    game.run(3.5);
+    assert!(!game.reads("Đang soi"));
+    // Đấm một cái chỉ khựng nửa giây, không phải bị choáng hay đang soi.
+    game.order(Order::Strike(0.0));
+    assert!(game.app.world().resource::<You>().stunned);
+    assert!(!game.reads("Đang soi") && !game.reads("thăng bằng"));
+
+    game.world().trigger(Die { victim: me });
+    game.run(0.1);
+    assert!(game.reads("Hồn ma") && game.reads("bầy sói đi săn"));
+    // Ván mới với đúng vai cũ vẫn được giới thiệu lại.
+    for victim in game.alive(wolf) {
+        game.world().trigger(Die { victim });
+    }
+    game.run(0.1);
+    assert!(!game.reads("Hồn ma"));
+    game.order(Order::Ready);
+    assert!(game.reads("Bạn là Tiên tri"));
+}
+
+#[test]
+fn turning_the_guide_off_keeps_what_the_round_is_telling_you() {
+    let mut game = Game::solo(Role::Seer);
+    game.freeze_bots();
+    let me = game.me();
+    let mine = game.get::<Avatar>(me).0;
+    let other = (mine + 1) % SLOTS;
+    let name = crate::avatar::name;
+    game.set_clock(NIGHT + 1.0);
+    game.order(Order::Vote(other));
+    game.run(15.0);
+    game.set_clock(crate::clock::CYCLE);
+    game.set_clock(crate::clock::CYCLE + DUSK + 1.0);
+    game.order(Order::Vote(other));
+    let hints = ["H: tắt hướng dẫn", "gia cố cửa bên cạnh", "WASD: đi"];
+    assert!(hints.iter().all(|hint| game.reads(hint)));
+
+    game.tap(KeyCode::KeyH);
+    assert!(!game.app.world().resource::<Settings>().guide);
+    assert!(game.reads("Đã tắt hướng dẫn"));
+    for hint in hints {
+        assert!(!game.reads(hint), "còn hiện: {hint}");
+    }
+    assert!(game.reads(&format!("Bạn là {} · Tiên tri · Máu", name(mine))));
+    assert!(game.reads(&format!("Bạn đang bỏ phiếu cho {}", name(other))));
+    assert!(game.reads("sói · 1 phiếu · bạn bầu"), "mất kết quả soi");
+    game.set_clock(crate::clock::CYCLE + NIGHT + 1.0);
+    assert!(!game.reads("Chọn kẻ đáng ngờ nhất"));
+
+    game.run(9.0);
+    game.tap(KeyCode::KeyH);
+    assert!(game.reads("Đã bật hướng dẫn"));
+    assert!(game.reads("Chọn kẻ đáng ngờ nhất"), "bật lại thì nhắc ngay");
+    assert!(game.reads("WASD: đi"));
 }
 
 #[test]
@@ -659,7 +846,7 @@ fn seer_checks_anyone_by_number_once_a_night_and_remembers() {
     game.world().entity_mut(me).insert(Attack::Recovering(0.05));
     game.world().write_message(Order::Vote(beast_slot));
     game.run(0.2);
-    assert!(game.sees("Đang choáng"));
+    assert!(game.sees("Chưa lấy lại thăng bằng"));
     assert!(ready(&game), "bị từ chối thì không mất lượt");
     assert_eq!(seen(&game), [None; SLOTS as usize]);
 
@@ -1343,6 +1530,27 @@ fn refusals_reach_only_the_person_who_pressed() {
     network.run(0.3);
     assert!(network.client.sees("Dân làng không có tuyệt chiêu"));
     assert!(!network.host.sees("không có tuyệt chiêu."));
+}
+
+#[test]
+fn the_guide_switch_stays_on_this_machine() {
+    let mut network = Network::new();
+    network.host.world().write_message(Order::Ready);
+    network.run(0.5);
+    let guide = |game: &Game| game.app.world().resource::<Settings>().guide;
+    let press = |game: &mut Game| {
+        game.key(KeyCode::KeyH, ButtonState::Pressed);
+        game.key(KeyCode::KeyH, ButtonState::Released);
+    };
+    press(&mut network.host);
+    network.run(0.3);
+    assert!(network.host.sees("Đã tắt hướng dẫn") && !guide(&network.host));
+    assert!(!network.client.sees("Đã tắt hướng dẫn") && guide(&network.client));
+    press(&mut network.host);
+    press(&mut network.client);
+    network.run(0.3);
+    assert!(network.client.sees("Đã tắt hướng dẫn") && !guide(&network.client));
+    assert!(guide(&network.host));
 }
 
 #[test]

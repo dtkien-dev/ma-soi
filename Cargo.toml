@@ -12,6 +12,11 @@ bevy-tnua-avian3d = "0.13"
 bevy_replicon = "0.45"
 bevy_replicon_renet = "0.21"
 serde = { version = "1.0.230", features = ["derive"] }
+# Phải cùng bản với Bevy, chỉ để đặt icon cửa sổ.
+winit = { version = "0.30", default-features = false }
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 # Bevy chạy rất chậm nếu không tối ưu thư viện ở bản dev.
 [profile.dev]

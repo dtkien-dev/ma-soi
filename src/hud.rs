@@ -6,12 +6,12 @@ use bevy::{input::keyboard::KeyboardInput, prelude::*};
 use bevy_replicon::prelude::*;
 
 use crate::{
-    avatar::{Avatar, color, name, report_missing},
+    avatar::{Aura, Avatar, color, name, report_missing},
     clock::{Clock, Phase, font, title},
     net::{Mode, News, You, connect, lan_address},
     player::Watching,
     round::{Role, Round, SLOTS, Stage, VOTE_TIME, Wish},
-    settings::{SettingsOpen, panel_closed},
+    settings::{Open, Settings, panel_closed},
     village::at_well,
 };
 
@@ -31,8 +31,12 @@ enum Item {
     Wish,
     Host,
     Join,
+    Guide,
     Settings,
 }
+/// Chỗ của logo.
+#[derive(Component)]
+struct Title;
 #[derive(Component)]
 struct Notice;
 #[derive(Component)]
@@ -88,6 +92,8 @@ struct Address(String);
 struct Lines(Vec<(f32, String)>);
 #[derive(Resource)]
 struct Lan(Option<Ipv4Addr>);
+#[derive(Resource)]
+struct Logo(Handle<Image>);
 /// Giữ hai font luôn được nạp; `font` và `title` gọi chúng bằng tên.
 #[derive(Resource)]
 struct Fonts {
@@ -105,6 +111,12 @@ pub fn plugin(app: &mut App) {
             Update,
             report_missing::<Font>.run_if(resource_exists::<Fonts>),
         )
+        // Đa số test không có bộ nạp ảnh.
+        .add_systems(Startup, load_logo.run_if(resource_exists::<Assets<Image>>))
+        .add_systems(
+            Update,
+            (show_logo, report_missing::<Image>).run_if(resource_exists::<Logo>),
+        )
         .add_systems(
             Update,
             ((type_address, menu_keys).run_if(panel_closed), label_menu)
@@ -118,7 +130,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, show_news)
         // Bóng đổ để chữ đọc được trên cả trời sáng lẫn tường tối.
         .add_observer(|text: On<Add<Text>>, mut commands: Commands| {
-            commands.entity(text.entity).insert(TextShadow {
+            commands.entity(text.entity).insert_if_new(TextShadow {
                 offset: Vec2::splat(1.5),
                 color: Color::BLACK,
             });
@@ -130,6 +142,35 @@ fn load_fonts(server: Res<AssetServer>, mut commands: Commands) {
         _loaded: ["AlegreyaSans-Medium.ttf", "GrenzeGotisch.ttf"]
             .map(|file| server.load(format!("fonts/{file}"))),
     });
+}
+
+fn load_logo(server: Res<AssetServer>, mut commands: Commands) {
+    commands.insert_resource(Logo(server.load("logo.png")));
+}
+
+/// Chữ "Ma Sói" đứng tạm cho tới khi có ảnh, và ở lại nếu thiếu file.
+fn show_logo(
+    logo: Res<Logo>,
+    images: Res<Assets<Image>>,
+    titles: Query<Entity, With<Title>>,
+    mut commands: Commands,
+) {
+    if !images.contains(&logo.0) {
+        return;
+    }
+    for entity in &titles {
+        commands
+            .entity(entity)
+            .remove::<Title>()
+            .despawn_children()
+            .insert((
+                ImageNode::new(logo.0.clone()),
+                Node {
+                    width: px(460),
+                    ..default()
+                },
+            ));
+    }
 }
 
 fn corner(node: Node) -> Node {
@@ -306,12 +347,14 @@ fn setup(mut commands: Commands) {
             BackgroundColor(Color::srgba(0.02, 0.02, 0.06, 0.6)),
         ))
         .with_children(|menu| {
-            menu.spawn((Text::new("Ma Sói"), title(96.0)));
+            menu.spawn((Title, Node::default()))
+                .with_child((Text::new("Ma Sói"), title(96.0)));
             for item in [
                 Item::Solo,
                 Item::Wish,
                 Item::Host,
                 Item::Join,
+                Item::Guide,
                 Item::Settings,
             ] {
                 menu.spawn((item, button()))
@@ -332,7 +375,11 @@ fn choose(world: &mut World, item: Item) {
         Item::Solo => Mode::Solo,
         Item::Host => Mode::Host,
         Item::Settings => {
-            world.resource_mut::<SettingsOpen>().0 = true;
+            world.insert_resource(Open::Settings);
+            return;
+        }
+        Item::Guide => {
+            world.insert_resource(Open::Guide(0));
             return;
         }
         Item::Wish => {
@@ -419,6 +466,7 @@ fn label_menu(
             Item::Host => "Mở phòng cho bạn bè".into(),
             Item::Join if address.0.is_empty() => "Vào phòng: gõ địa chỉ IP".into(),
             Item::Join => format!("Vào phòng: {} (Enter)", address.0),
+            Item::Guide => "Hướng dẫn chơi".into(),
             Item::Settings => "Cài đặt (Esc)".into(),
         };
         for &child in children {
@@ -437,6 +485,7 @@ fn show_status(
     client: Res<State<ClientState>>,
     round: Option<Single<&Round>>,
     watching: Res<Watching>,
+    auras: Query<(&Avatar, &Aura)>,
     mut status: Single<&mut Text, With<Status>>,
 ) {
     let text = match (&*mode, client.get(), round) {
@@ -480,8 +529,17 @@ fn show_status(
                 }
                 if you.last_shot {
                     text += "\nPHÁT CUỐI: nhắm và bấm chuột trái!";
-                } else if you.stunned && clock.phase() == Phase::Night {
-                    text += "\nĐang choáng…";
+                } else if auras
+                    .iter()
+                    .any(|(avatar, aura)| avatar.0 == slot && *aura == Aura::Vision)
+                {
+                    text += "\nĐang soi, đứng yên…";
+                } else if you.stunned
+                    && you.role == Some(Role::Wolf)
+                    && clock.phase() == Phase::Night
+                {
+                    // Cả lúc vồ trượt lẫn lúc khựng lại sau cú vồ trúng; người thường đấm chỉ khựng nửa giây.
+                    text += "\nĐang lấy lại thăng bằng…";
                 }
                 if clock.phase() == Phase::Day && round.humans > 1 && round.ready > 0 {
                     text += &format!("\n{}/{} người muốn bỏ qua ngày", round.ready, round.humans);
@@ -586,6 +644,7 @@ fn show_hints(
     you: Res<You>,
     clock: Res<Clock>,
     round: Option<Single<&Round>>,
+    settings: Res<Settings>,
     bodies: Query<(&Avatar, &Transform)>,
     mut rows: Query<(&HintRow, &mut Node), Without<Hint>>,
     mut hints: Query<(&Hint, &mut Node, &Children)>,
@@ -614,7 +673,7 @@ fn show_hints(
     let mut common = false;
     for (slot, mut node, children) in &mut hints {
         let text = hint(slot.key, &mode, &you, &round, &clock, beside_well)
-            .filter(|_| special(slot.key, &you, night) == slot.special);
+            .filter(|_| settings.guide && special(slot.key, &you, night) == slot.special);
         show(&mut node, text.is_some());
         common |= text.is_some() && !slot.special;
         // Đang choáng thì chỉ làm mờ: đấm một cú là choáng nửa giây, ẩn đi hiện lại sẽ nhảy cả hàng.
@@ -627,7 +686,12 @@ fn show_hints(
         }
     }
     for (row, mut node) in &mut rows {
-        show(&mut node, if row.special { role.is_some() } else { common });
+        let visible = if row.special {
+            settings.guide && role.is_some()
+        } else {
+            common
+        };
+        show(&mut node, visible);
     }
     // Người chết chỉ xoay camera, phần còn lại đã ghi ở dòng trạng thái.
     let walk = if you.slot.is_some() {
@@ -646,8 +710,9 @@ fn show_hints(
             Line::Note => role
                 .map_or("", |role| note(role, &you, phase, beside_well))
                 .into(),
+            Line::Moves if !settings.guide => String::new(),
             Line::Moves => {
-                format!("{walk}Bấm chuột: xoay camera · Esc: thả chuột, lần nữa mở Cài đặt{fast}")
+                format!("{walk}Bấm chuột: xoay camera · Esc: thả chuột, lần nữa mở Cài đặt · H: tắt hướng dẫn{fast}")
             }
         }));
     }
@@ -728,7 +793,7 @@ fn show_rows(
 
 fn show_banner(
     clock: Res<Clock>,
-    open: Res<SettingsOpen>,
+    open: Res<Open>,
     you: Res<You>,
     round: Option<Single<&Round>>,
     mut banner: Single<&mut Text, With<Banner>>,
@@ -736,8 +801,8 @@ fn show_banner(
 ) {
     let mut choice = String::new();
     let text = match round.as_ref().map(|round| (round.stage, round.wanted)) {
-        // Nằm đúng chỗ tiêu đề bảng Cài đặt.
-        _ if open.0 => String::new(),
+        // Nằm đúng chỗ tiêu đề của bảng.
+        _ if *open != Open::Nothing => String::new(),
         Some((Stage::Over { village_won }, _)) => if village_won {
             "Dân làng thắng\nHai con sói đã bị tiêu diệt"
         } else {

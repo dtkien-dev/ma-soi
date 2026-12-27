@@ -435,7 +435,7 @@ fn use_skills(
             Role::Hunter => Some("Thợ săn không có phím Q. Khi gục bạn được bắn một phát."),
             Role::Witch if !skill_ready => Some("Bình cứu chỉ dùng được một lần cả ván."),
             _ if !skill_ready => Some("Tuyệt chiêu đã dùng, sáng mai mới có lại."),
-            _ if !calm => Some("Đang choáng, chờ một chút."),
+            _ if !calm => Some("Chưa lấy lại thăng bằng, chờ một chút."),
             _ => None,
         };
         // Soi theo số không cần hướng nhìn.

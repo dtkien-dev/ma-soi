@@ -122,10 +122,15 @@ fn act(
     camera: Single<&OrbitCamera>,
     you: Res<You>,
     watching: Res<Watching>,
+    panel: Query<(), With<Panel>>,
     mut latest: Local<Vec2>,
     mut inputs: MessageWriter<Input>,
     mut orders: MessageWriter<Order>,
 ) {
+    // Đang đọc bảng thì coi như không bấm gì. Vẫn phải gửi `Input`, nếu không server giữ hướng cũ và
+    // nhân vật đi mãi.
+    let none = ButtonInput::default();
+    let keys = if panel.is_empty() { &*keys } else { &none };
     // Đổi hướng nhanh thì hai phím ngược nhau chồng lên nhau một lúc. Phím bấm sau thắng, nếu để
     // chúng triệt tiêu thì nhân vật đứng khựng lại.
     let axis = |latest: &mut f32, positive, negative| {

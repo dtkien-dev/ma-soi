@@ -15,6 +15,7 @@ mkdir -p "$folder"
 cp "target/release/$exe" "$folder/"
 cp -R assets "$folder/"
 if [ "$exe" = ma-soi ]; then
+    cp icons/icon.png icons/ma-soi.desktop "$folder/"
     tar -czf "dist/$out" -C dist ma-soi
 else
     # tar có sẵn của Windows ghi được zip, tar của Git Bash thì không.
