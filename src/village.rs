@@ -1,4 +1,5 @@
-//! Ngôi làng: giếng ở giữa, nhà xếp vòng tròn, rừng bao quanh. Hình của cây cỏ ở `nature.rs`.
+//! Ngôi làng: giếng ở giữa, nhà xếp vòng tròn, rừng bao quanh. Hình của nhà cửa ở `houses.rs`, của cây
+//! cỏ ở `nature.rs`; ở đây chỉ có va chạm và các khối trơn hiện ra khi thiếu file hình.
 
 use std::f32::consts::TAU;
 
@@ -9,6 +10,8 @@ use bevy_replicon::prelude::*;
 use crate::{
     avatar::{Form, Layer},
     clock::{Clock, Phase},
+    houses::{Hinge, Model, Plain, Shown},
+    nature::Canopy,
     round::Round,
 };
 
@@ -16,6 +19,18 @@ pub const HOUSES: usize = 8;
 pub const HOUSE_RING: f32 = 20.0;
 pub const DOOR_HEALTH: u8 = 3;
 pub const TREES: u32 = 90;
+/// Ba cách bày trong nhà và các cách bày ngoài sân; vị trí từng món nằm sẵn trong file hình.
+const ROOMS: [&str; 3] = ["Room1", "Room2", "Room3"];
+const YARDS: [&str; HOUSES] = [
+    "YardStall",
+    "YardFence",
+    "YardBarrels",
+    "YardBench",
+    "YardBarrels",
+    "YardFence",
+    "YardWagon",
+    "YardBench",
+];
 /// Nửa cạnh của khu vực chơi, chặn bằng tường vô hình.
 const HALF_SIZE: f32 = 60.0;
 /// Rộng hơn tầm sương để không thấy mép đất.
@@ -94,32 +109,19 @@ pub fn indoors(house: usize, point: Vec2) -> bool {
 fn update_doors(
     clock: Res<Clock>,
     mut commands: Commands,
-    avatars: Query<(&Form, &Transform), Without<Door>>,
-    mut doors: Query<(
-        Entity,
-        &Door,
-        &mut Transform,
-        &mut Visibility,
-        Has<ColliderDisabled>,
-    )>,
+    avatars: Query<(&Form, &Transform)>,
+    doors: Query<(Entity, &Door, Has<ColliderDisabled>)>,
 ) {
     let night = clock.phase() == Phase::Night;
-    for (entity, door, mut transform, mut visibility, open) in &mut doors {
-        // Mỗi cú vồ làm cửa xiêu đi một chút.
-        let tilt = Quat::from_rotation_z(0.07 * DOOR_HEALTH.saturating_sub(door.health) as f32);
-        if transform.rotation != tilt {
-            transform.rotation = tilt;
-        }
+    for (entity, door, open) in &doors {
         let wolf_inside = avatars
             .iter()
             .any(|(form, body)| *form == Form::Wolf && indoors(door.house, body.translation.xz()));
         let should_open = !night || door.health == 0 || wolf_inside;
         if should_open && !open {
             commands.entity(entity).insert(ColliderDisabled);
-            *visibility = Visibility::Hidden;
         } else if !should_open && open {
             commands.entity(entity).remove::<ColliderDisabled>();
-            *visibility = Visibility::Inherited;
         }
     }
 }
@@ -135,16 +137,24 @@ fn follow_server(round: Single<&Round>, mut doors: Query<&mut Door>) {
 fn light_torches(
     time: Res<Time>,
     clock: Res<Clock>,
-    mut torches: Query<(&mut PointLight, &Transform), With<Torch>>,
+    mut torches: Query<(&mut PointLight, &mut Transform, &mut Visibility), With<Torch>>,
 ) {
     let lit = clock.phase() != Phase::Day;
-    for (mut light, at) in &mut torches {
-        let flicker = (time.elapsed_secs() * 9.0 + at.translation.x * 3.0).sin() * 0.12;
+    for (mut light, mut flame, mut visibility) in &mut torches {
+        visibility.set_if_neq(if lit {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        let beat = time.elapsed_secs() * 9.0 + flame.translation.x * 3.0;
+        let flicker = beat.sin() * 0.12;
         light.intensity = if lit {
             250_000.0 * (1.0 + flicker)
         } else {
             0.0
         };
+        flame.scale = Vec3::new(1.0 - flicker, 1.0 + flicker * 2.0, 1.0 - flicker);
+        flame.rotation = Quat::from_rotation_y((beat * 0.37).sin());
     }
 }
 
@@ -184,11 +194,19 @@ fn setup(
     }
 
     commands.spawn((
+        Model("Well"),
+        Plain,
         Mesh3d(meshes.add(Cylinder::new(1.4, 1.0))),
         MeshMaterial3d(stone),
         Transform::from_xyz(0.0, 0.5, 0.0),
         RigidBody::Static,
         Collider::cylinder(1.4, 1.0),
+    ));
+    commands.spawn((
+        Model("WellRoof"),
+        Canopy,
+        Transform::default(),
+        Visibility::default(),
     ));
 
     // Nhà 6 x 5 m, tường cao 3 m; cửa ở mặt -Z rộng 1.6 m, cao 2.4 m.
@@ -229,16 +247,17 @@ fn setup(
             0.0,
             &plaster,
         ),
+        // Mái khớp mái ngói dốc 45 độ, để camera không chui qua ngói.
         (
-            Vec3::new(4.0, 0.2, 5.8),
-            Vec3::new(-1.7, 3.95, 0.0),
-            0.55,
+            Vec3::new(5.0, 0.3, 6.2),
+            Vec3::new(-1.73, 4.24, 0.0),
+            0.78,
             &roof,
         ),
         (
-            Vec3::new(4.0, 0.2, 5.8),
-            Vec3::new(1.7, 3.95, 0.0),
-            -0.55,
+            Vec3::new(5.0, 0.3, 6.2),
+            Vec3::new(1.73, 4.24, 0.0),
+            -0.78,
             &roof,
         ),
     ]
@@ -250,22 +269,32 @@ fn setup(
             material,
         )
     });
-    let door = meshes.add(Cuboid::new(1.6, 2.4, 0.15));
+    let door = meshes.add(Cuboid::new(1.6, 2.4, 0.12));
     // Đầu hồi bịt khoảng trống dưới mái.
-    let gable = meshes.add(Extrusion::new(
-        Triangle2d::new(
-            Vec2::new(-3.0, 0.0),
-            Vec2::new(3.0, 0.0),
-            Vec2::new(0.0, 1.85),
-        ),
-        0.2,
-    ));
+    let peak = Triangle2d::new(
+        Vec2::new(-3.0, 0.0),
+        Vec2::new(3.0, 0.0),
+        Vec2::new(0.0, 2.95),
+    );
+    let gable = meshes.add(Extrusion::new(peak, 0.2));
+    let gable_points = [-0.1, 0.1].map(|z| peak.vertices.map(|corner| corner.extend(z)));
+    let gable_shape = Collider::convex_hull(gable_points.as_flattened())
+        .expect("lăng trụ tam giác luôn có bao lồi");
     for i in 0..HOUSES {
         commands
-            .spawn((house_transform(i), Visibility::default(), RigidBody::Static))
+            .spawn((
+                Model("House"),
+                house_transform(i),
+                Visibility::default(),
+                RigidBody::Static,
+            ))
             .with_children(|house| {
+                for model in [ROOMS[i % ROOMS.len()], YARDS[i]] {
+                    house.spawn((Model(model), Transform::default(), Visibility::default()));
+                }
                 for (mesh, size, transform, material) in &parts {
                     house.spawn((
+                        Plain,
                         Mesh3d(mesh.clone()),
                         MeshMaterial3d((*material).clone()),
                         *transform,
@@ -274,9 +303,11 @@ fn setup(
                 }
                 for z in [-2.4, 2.4] {
                     house.spawn((
+                        Plain,
                         Mesh3d(gable.clone()),
                         MeshMaterial3d(plaster.clone()),
                         Transform::from_xyz(0.0, 3.0, z),
+                        gable_shape.clone(),
                     ));
                 }
                 house.spawn((
@@ -284,25 +315,61 @@ fn setup(
                         house: i,
                         health: DOOR_HEALTH,
                     },
-                    Mesh3d(door.clone()),
-                    MeshMaterial3d(planks.clone()),
                     Transform::from_xyz(0.0, 1.2, -2.4),
-                    Visibility::default(),
                     Collider::cuboid(1.6, 2.4, 0.15),
                     CollisionLayers::new(Layer::Door, Layer::Wolf),
                 ));
+                house
+                    .spawn((
+                        Hinge::new(i),
+                        Transform::from_xyz(0.8, 0.0, -2.5),
+                        Visibility::default(),
+                    ))
+                    .with_children(|hinge| {
+                        for (model, health) in [
+                            ("Door", 1..=u8::MAX),
+                            ("Claw1", 1..=2),
+                            ("Claw2", 1..=1),
+                            ("Bar1", 4..=u8::MAX),
+                            ("Bar2", 5..=u8::MAX),
+                            ("DoorBroken", 0..=0),
+                        ] {
+                            hinge.spawn((
+                                Model(model),
+                                Shown(health),
+                                Transform::default(),
+                                Visibility::default(),
+                            ));
+                        }
+                        hinge.spawn((
+                            Plain,
+                            Shown(1..=u8::MAX),
+                            Mesh3d(door.clone()),
+                            MeshMaterial3d(planks.clone()),
+                            Transform::from_xyz(-0.8, 1.2, 0.06),
+                        ));
+                    });
             });
     }
 
     for i in 0..4 {
         let angle = (i as f32 + 0.5) * TAU / 4.0;
+        let at = Vec3::new(angle.sin() * 11.0, 0.0, angle.cos() * 11.0);
         commands.spawn((
+            Model("Torch"),
+            Transform::from_translation(at),
+            Visibility::default(),
+        ));
+        commands.spawn((
+            Plain,
             Mesh3d(meshes.add(Cylinder::new(0.08, 2.2))),
             MeshMaterial3d(bark.clone()),
-            Transform::from_xyz(angle.sin() * 11.0, 1.1, angle.cos() * 11.0),
+            Transform::from_translation(at + Vec3::Y * 1.1),
         ));
         commands.spawn((
             Torch,
+            Model("Flame"),
+            Plain,
             PointLight {
                 color: Color::srgb(1.0, 0.6, 0.25),
                 range: 14.0,
@@ -313,7 +380,7 @@ fn setup(
                 emissive: LinearRgba::rgb(6.0, 2.0, 0.4),
                 ..default()
             })),
-            Transform::from_xyz(angle.sin() * 11.0, 2.3, angle.cos() * 11.0),
+            Transform::from_translation(at + Vec3::Y * 2.3),
         ));
     }
 

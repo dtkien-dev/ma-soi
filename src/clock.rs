@@ -270,6 +270,8 @@ fn setup(
             (disc + 0.15, light),
             (disc + reach * 0.1, light * 0.6),
             (disc + reach * 0.35, light * 0.22),
+            // Tắt dần thật chậm, nếu không mép quầng hiện thành vòng tròn trên trời đêm.
+            (disc + reach * 0.6, light * 0.06),
             (disc + reach, 0.0),
         ])
     };
@@ -370,7 +372,13 @@ fn update_sky(
     moon.shadow_maps_enabled = shadows && moon.illuminance > 0.0;
 
     background.0 = zenith.into();
-    let sunshine = LinearRgba::from(light.color) * 16.0;
+    // Ở mức Đẹp đã có quầng sáng thật, mặt trời chói như cũ sẽ làm trắng cả mảng trời.
+    let blaze = if settings.quality == Quality::High {
+        4.0
+    } else {
+        16.0
+    };
+    let sunshine = LinearRgba::from(light.color) * blaze;
     for (paint, color) in [
         (&sky.haze, horizon),
         (&sky.sun, sunshine.with_alpha(1.0)),

@@ -9,8 +9,9 @@ use std::{
 
 use bevy::{
     audio::Volume,
-    camera::RenderTarget,
+    camera::{Hdr, RenderTarget},
     light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap},
+    post_process::bloom::{Bloom, BloomPrefilter},
     prelude::*,
     render::render_resource::TextureFormat,
     window::{
@@ -313,21 +314,38 @@ fn apply_graphics(
 
     let high = settings.quality == Quality::High;
     for camera in &cameras {
-        commands
-            .entity(camera)
-            .insert(if high { Msaa::Sample4 } else { Msaa::Off });
+        let mut camera = commands.entity(camera);
+        if high {
+            camera.insert((Msaa::Sample4, glow()));
+        } else {
+            camera.insert(Msaa::Off).remove::<(Bloom, Hdr)>();
+        }
     }
     commands.insert_resource(DirectionalLightShadowMap {
         size: if high { 2048 } else { 1024 },
     });
-    // Mỗi tầng bóng là một lần vẽ lại cả làng, tốn hơn nhiều so với cỡ ảnh bóng.
+    // Mỗi tầng bóng là một lần vẽ lại cả làng, tốn hơn nhiều so với cỡ ảnh bóng. Bóng xa hơn 60 m
+    // chỉ còn là vệt mờ ở rìa rừng.
     for mut config in &mut shadows {
         *config = CascadeShadowConfigBuilder {
-            num_cascades: if high { 4 } else { 2 },
-            maximum_distance: 90.0,
+            num_cascades: 2,
+            maximum_distance: 60.0,
             ..default()
         }
         .build();
+    }
+}
+
+/// Quầng quanh lửa, mắt sói và mặt trăng; ngưỡng cao để tường trắng và trời ban ngày không nhòe.
+fn glow() -> Bloom {
+    Bloom {
+        intensity: 0.05,
+        prefilter: BloomPrefilter {
+            threshold: 1.2,
+            threshold_softness: 0.2,
+        },
+        max_mip_dimension: 256,
+        ..Bloom::OLD_SCHOOL
     }
 }
 
@@ -497,6 +515,28 @@ mod tests {
         choose(&mut world, Item::Quality);
         assert_eq!(world.resource::<Settings>().quality, Quality::High);
         fs::remove_file(&temp.0).unwrap();
+    }
+
+    #[test]
+    fn only_high_quality_glows() {
+        let mut app = App::new();
+        app.init_resource::<Settings>()
+            .add_systems(Update, apply_graphics);
+        let camera = app.world_mut().spawn(Camera3d::default()).id();
+        for quality in [
+            Quality::High,
+            Quality::Medium,
+            Quality::High,
+            Quality::Light,
+        ] {
+            app.world_mut().resource_mut::<Settings>().quality = quality;
+            app.update();
+            let camera = app.world().entity(camera);
+            let high = quality == Quality::High;
+            assert_eq!(camera.contains::<Bloom>(), high);
+            // Còn sót `Hdr` thì mức Nhẹ và Vừa chậm đi mà không được gì.
+            assert_eq!(camera.contains::<Hdr>(), high);
+        }
     }
 
     #[test]

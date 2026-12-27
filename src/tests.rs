@@ -1,6 +1,7 @@
 //! Chạy cả game không cửa sổ, với đồng hồ giả 60 nhịp mỗi giây.
 
 use std::{
+    collections::HashSet,
     net::Ipv4Addr,
     sync::atomic::{AtomicUsize, Ordering::Relaxed},
     time::{Duration, Instant},
@@ -27,11 +28,12 @@ use crate::{
     bots::Bot,
     clock::{Clock, Phase},
     combat::{Attack, Bite, Die, Hurt, MAX_HEALTH, Status},
+    houses::{Hinge, Model, Plain, Shown},
     net::{Input, Mode, Order, You},
     player::OrbitCamera,
     round::{Human, Role, Round, SLOTS, Stage, Wish},
     settings::{Panel, SettingsOpen},
-    village::{Door, from_house, house_of},
+    village::{Door, from_house, house_of, to_house},
 };
 
 const DUSK: f32 = 90.0;
@@ -95,8 +97,8 @@ impl Game {
 
     fn wait_for_models(&mut self) {
         let started = Instant::now();
-        // Ba mô hình nhân vật và một file cây cỏ.
-        while self.world().resource::<Assets<Gltf>>().len() < 4 {
+        // Ba mô hình nhân vật, một file nhà cửa và một file cây cỏ.
+        while self.world().resource::<Assets<Gltf>>().len() < 5 {
             assert!(started.elapsed().as_secs() < 60, "không nạp được mô hình");
             self.app.update();
         }
@@ -397,6 +399,124 @@ fn wolf_breaks_a_door_bites_once_and_the_night_ends_early() {
     assert!(clock > DAWN - 13.0, "sói no thì trời mau sáng: {clock}");
     game.run(14.0);
     assert_eq!(game.door_health(2), 3, "cửa được sửa khi trời sáng");
+}
+
+/// Tên các phần của cánh cửa đang hiện và cửa đang mở hay đóng.
+fn door_looks(game: &mut Game, house: usize) -> (Vec<&'static str>, bool) {
+    let world = game.app.world_mut();
+    let mut hinges = world.query::<(&Hinge, &Transform, &Children)>();
+    let mut parts = world.query_filtered::<(&Model, &Visibility), With<Shown>>();
+    let (_, turn, children) = hinges.iter(world).nth(house).unwrap();
+    let shown = children
+        .iter()
+        .filter_map(|part| parts.get(world, part).ok())
+        .filter(|(_, visibility)| **visibility != Visibility::Hidden)
+        .map(|(model, _)| model.0)
+        .collect();
+    (shown, turn.rotation.angle_between(Quat::IDENTITY) > 1.5)
+}
+
+#[test]
+fn doors_show_whether_they_are_open_reinforced_scratched_or_broken() {
+    let mut game = Game::solo(Role::Villager);
+    game.freeze_bots();
+    game.run(0.5);
+    assert_eq!(door_looks(&mut game, 0), (vec!["Door"], true));
+    game.set_clock(NIGHT);
+    for (health, parts) in [
+        (5, vec!["Door", "Bar1", "Bar2"]),
+        (4, vec!["Door", "Bar1"]),
+        (3, vec!["Door"]),
+        (2, vec!["Door", "Claw1"]),
+        (1, vec!["Door", "Claw1", "Claw2"]),
+        (0, vec!["DoorBroken"]),
+    ] {
+        let world = game.app.world_mut();
+        for mut door in world.query::<&mut Door>().iter_mut(world) {
+            door.health = health;
+        }
+        game.run(0.5);
+        assert_eq!(door_looks(&mut game, 0), (parts, health == 0));
+    }
+}
+
+#[test]
+fn every_building_gets_its_model_and_loses_its_plain_blocks() {
+    let mut game = Game::build(Mode::Menu, true);
+    game.wait_for_models();
+    game.run(0.1);
+    let world = game.app.world_mut();
+    let mut plain = world.query_filtered::<(), (With<Plain>, With<Mesh3d>)>();
+    assert_eq!(plain.iter(world).count(), 0);
+    let mut models = world.query::<(&Model, Option<&Children>)>();
+    let mut looks = world.query::<&MeshMaterial3d<StandardMaterial>>();
+    for (model, parts) in models.iter(world) {
+        let parts: Vec<_> = parts.map_or(vec![], |parts| {
+            looks.iter_many(world, parts).flatten().collect()
+        });
+        assert!(!parts.is_empty(), "thiếu {}", model.0);
+        assert!(parts.iter().all(|look| look.0 != Handle::default()));
+    }
+}
+
+/// Đồ vật không có va chạm nên không được nằm ở nơi có người đứng, và không được thành chỗ nấp.
+#[test]
+fn props_stay_clear_of_bots_doors_and_never_hide_a_person() {
+    let mut game = Game::build(Mode::Menu, true);
+    game.wait_for_models();
+    game.run(0.1);
+    let steps = crate::bots::tests::footsteps();
+    let world = game.app.world_mut();
+    let mut models = world.query::<(&Model, &Children, &ChildOf)>();
+    let mut checked = 0;
+    for (model, parts, house) in models.iter(world) {
+        let yard = model.0.starts_with("Yard");
+        if !yard && !model.0.starts_with("Room") {
+            continue;
+        }
+        checked += 1;
+        let at = world.get::<Transform>(house.0).unwrap().translation.xz();
+        let house = house_of(at).unwrap();
+        let cell = |at: Vec2| (at * 20.0).round().as_ivec2();
+        let steps: HashSet<IVec2> = steps
+            .iter()
+            .map(|step| to_house(house, *step))
+            .filter(|step| step.length() < 7.0)
+            .map(cell)
+            .collect();
+        let mut taken = HashSet::new();
+        for part in parts {
+            let mesh = &world.get::<Mesh3d>(*part).unwrap().0;
+            let mesh = world.resource::<Assets<Mesh>>().get(mesh).unwrap();
+            for triangle in mesh.triangles().unwrap() {
+                let [a, b, c] = triangle.vertices;
+                let pieces = (a.distance(b).max(a.distance(c)) / 0.05).ceil().max(1.0) as u32;
+                for (i, j) in (0..=pieces).flat_map(|i| (0..=pieces - i).map(move |j| (i, j))) {
+                    let point = a + ((b - a) * i as f32 + (c - a) * j as f32) / pieces as f32;
+                    // Đèn tường và mái sạp ở trên đầu mọi người.
+                    if point.y < 1.9 {
+                        taken.insert(cell(point.xz()));
+                    }
+                    let hinge = Vec3::new(0.8, point.y, -2.5);
+                    let swept = point.z < -2.5 && point.distance(hinge) < 1.65;
+                    assert!(!swept, "{} vướng cánh cửa ở {point}", model.0);
+                    let beside_wall = point.x.abs() < 3.65 && point.z.abs() < 3.2;
+                    assert!(beside_wall, "{} xa tường ở {point}", model.0);
+                    let low = !yard || model.0 == "YardStall" || point.y < 1.0;
+                    assert!(low, "{} che được người ở {point}", model.0);
+                }
+            }
+        }
+        for spot in &taken {
+            // Nửa bề ngang nhân vật là 35 cm, trừ sai số làm tròn ô 5 cm.
+            let clear = steps
+                .iter()
+                .all(|step| (step - spot).as_vec2().length() > 6.0);
+            let at = spot.as_vec2() / 20.0;
+            assert!(clear, "{} chắn đường ở {at}", model.0);
+        }
+    }
+    assert_eq!(checked, 16);
 }
 
 #[test]

@@ -1,5 +1,5 @@
-All third-party material in villager.glb, villager_f.glb, wolf.glb and nature.glb is CC0 1.0 Universal
-(public domain dedication): https://creativecommons.org/publicdomain/zero/1.0/
+All third-party material in villager.glb, villager_f.glb, wolf.glb, nature.glb and
+village.glb is CC0 1.0 Universal (public domain dedication): https://creativecommons.org/publicdomain/zero/1.0/
 Attribution is not required. Author of every source: Quaternius (https://quaternius.com)
 
 villager.glb, villager_f.glb
@@ -22,9 +22,23 @@ nature.glb
   - The "Ground" grass texture was generated for this game by a script; no third-party source.
   License checked in the license text file inside the downloaded pack.
 
+village.glb
+  - Medieval Village MegaKit [Standard, free] (houses, door, wagon, fence, crates, textures)
+    https://quaternius.itch.io/medieval-village-megakit
+  - Fantasy Props MegaKit [Standard, free] (torch holder, furniture, barrels, market stall,
+    bench, sacks, wall lantern and other small props, textures)
+    https://quaternius.itch.io/fantasy-props-megakit
+  Licenses checked in the license text file inside each downloaded pack.
+  - "Well", via Poly Pizza
+    https://poly.pizza/m/QlqncKYxXb
+    License checked on the model page (CC0 1.0); the GLB itself carries no license file.
+  - Flame, claw marks, bars and the broken door were made for this game by a script.
+
 Changes: parts combined, polygons reduced, textures resized and recoloured, clips retargeted
 and trimmed, wolf rescaled to half size.
 In nature.glb: leaf cards thinned out, vertex colours replaced, stones flattened, textures recoloured.
+In village.glb: props resized and merged per house, stall side curtains removed, walls and door
+resized, windows shuttered, well retextured and lidded, textures recoloured.
 
 fonts/AlegreyaSans-Medium.ttf, fonts/GrenzeGotisch.ttf
   - Alegreya Sans, by The Alegreya Sans Project Authors

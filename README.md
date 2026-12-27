@@ -11,11 +11,11 @@ biên dịch mất vài phút. Muốn gửi cho bạn bè thì đóng gói ngay 
 | Nền tảng | Lệnh đóng gói | File trong `dist/` | Đã thử tới đâu |
 |---|---|---|---|
 | macOS, chip Apple và Intel | `./scripts/bundle-macos.sh` | `ma-soi-macos.zip` | Mở được trên M4; bản Intel mới thử qua Rosetta |
-| Windows x86_64 | `./scripts/bundle.sh` trong Git Bash | `ma-soi-windows-x86_64.zip` | Mới qua `cargo check`, chưa chạy thật |
-| Linux x86_64 | `./scripts/bundle.sh` | `ma-soi-linux-x86_64.tar.gz` | Mới qua `cargo check`, chưa chạy thật |
+| Windows x86_64 | `./scripts/bundle.sh` trong Git Bash | `ma-soi-windows-x86_64.zip` | GitHub Actions đã build và test đạt, chưa ai chơi thử trên máy thật |
+| Linux x86_64 | `./scripts/bundle.sh` | `ma-soi-linux-x86_64.tar.gz` | GitHub Actions đã build và test đạt, chưa ai chơi thử trên máy thật |
 
-Khi repo đã ở trên GitHub, `.github/workflows/build.yml` tự test và đóng gói cả ba; tải ở mục Artifacts
-của lần chạy trong tab Actions. Workflow này chưa từng chạy.
+Mỗi lần push lên `master`, `.github/workflows/build.yml` tự test và đóng gói cả ba; tải ở mục Artifacts
+của lần chạy trong [tab Actions](https://github.com/dtkien-dev/ma-soi/actions).
 
 **macOS.** App chưa được Apple xác minh (notarize) nên lần đầu mở file tải về sẽ bị chặn. Bấm Done, vào
 System Settings > Privacy & Security, kéo xuống bấm Open Anyway, rồi bấm Open. Chỉ làm vậy khi nhận file
@@ -85,7 +85,7 @@ ngay. Ván chơi vẫn chạy trong lúc mở bảng.
 
 | Mục | Lựa chọn |
 |---|---|
-| Chất lượng | Nhẹ: không bóng, không khử răng cưa, bớt cỏ, vẽ tối đa 720 dòng. Vừa (mặc định): có bóng. Đẹp: bóng nét, khử răng cưa |
+| Chất lượng | Nhẹ: không bóng, không khử răng cưa, bớt cỏ, vẽ tối đa 720 dòng. Vừa (mặc định): có bóng. Đẹp: bóng nét, khử răng cưa, quầng sáng quanh lửa và mặt trăng |
 | Khung hình | Tối đa 30, 60 (mặc định) hoặc không giới hạn |
 | Âm lượng | Tắt tiếng, 25%, 50%, 75%, 100% |
 | Độ nhạy chuột | 50% đến 200% |
@@ -99,10 +99,10 @@ Máy yếu hoặc nóng thì chọn Nhẹ và 30 khung hình. Cài đặt đư�
 
 Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `round.rs` là luật
 ván chơi, `combat.rs` là đòn đánh và tuyệt chiêu, `bots.rs` là bot, `village.rs` là bản đồ và cửa,
-`nature.rs` là hình cây cỏ, `clock.rs` là giờ giấc và bầu trời,
+`houses.rs` là hình nhà cửa và đồ vật, `nature.rs` là hình cây cỏ, `clock.rs` là giờ giấc và bầu trời,
 `settings.rs` là cài đặt, `avatar.rs` là nhân vật và hoạt ảnh.
 
-Mô hình nhân vật và cây cỏ nằm trong `assets/`, do Quaternius làm, giấy phép CC0; hai font chữ theo
+Mô hình nhân vật, nhà cửa, đồ vật và cây cỏ nằm trong `assets/`, do Quaternius làm, giấy phép CC0; hai font chữ theo
 giấy phép OFL (xem `assets/LICENSES.txt`).
 Thư mục này phải nằm cạnh file chạy.
 

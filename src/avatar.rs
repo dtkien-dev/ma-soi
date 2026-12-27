@@ -6,6 +6,7 @@ use avian3d::prelude::*;
 use bevy::{
     asset::AssetLoadFailedEvent,
     gltf::{Gltf, GltfMaterialName},
+    light::NotShadowCaster,
     prelude::*,
     world_serialization::WorldInstanceReady,
 };
@@ -234,7 +235,8 @@ fn load(
             ..default()
         }),
         glow: materials.add(StandardMaterial {
-            emissive: LinearRgba::rgb(8.0, 0.6, 0.1),
+            // Sáng hơn nữa thì quầng ở mức Đẹp làm mắt dễ thấy từ xa hơn các mức khác.
+            emissive: LinearRgba::rgb(4.0, 0.4, 0.08),
             ..default()
         }),
         // Xương trong file sói phóng to 50 lần nên con ngươi này rộng 8 cm khi hiện ra.
@@ -324,7 +326,12 @@ fn glide(time: Res<Time>, mut avatars: Query<(&Pose, &mut Transform), With<Avata
     }
 }
 
-fn dress(mut commands: Commands, avatars: Query<Entity, Added<Avatar>>) {
+fn dress(
+    mut commands: Commands,
+    avatars: Query<Entity, Added<Avatar>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
     for entity in &avatars {
         commands.entity(entity).with_child((
             AuraLight,
@@ -332,6 +339,10 @@ fn dress(mut commands: Commands, avatars: Query<Entity, Added<Avatar>>) {
                 range: 12.0,
                 ..default()
             },
+            // Đốm sáng ngay nguồn đèn, để ở mức Đẹp có chỗ mà tỏa quầng.
+            Mesh3d(meshes.add(Sphere::new(0.06))),
+            MeshMaterial3d(materials.add(StandardMaterial::default())),
+            NotShadowCaster,
             Transform::from_xyz(0.0, 1.4, 0.0),
             Visibility::Hidden,
         ));
@@ -501,14 +512,22 @@ fn rig(
 
 fn shine(
     avatars: Query<(&Aura, &Children)>,
-    mut lights: Query<(&mut Visibility, &mut PointLight), With<AuraLight>>,
+    mut lights: Query<
+        (
+            &mut Visibility,
+            &mut PointLight,
+            &MeshMaterial3d<StandardMaterial>,
+        ),
+        With<AuraLight>,
+    >,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (aura, children) in &avatars {
         for &child in children {
-            let Ok((mut visibility, mut light)) = lights.get_mut(child) else {
+            let Ok((mut visibility, mut light, orb)) = lights.get_mut(child) else {
                 continue;
             };
-            light.color = match aura {
+            let color = match aura {
                 Aura::None => {
                     visibility.set_if_neq(Visibility::Hidden);
                     continue;
@@ -516,6 +535,12 @@ fn shine(
                 Aura::Vision => Color::srgb(0.6, 0.3, 1.0),
                 Aura::Rally => Color::srgb(1.0, 0.75, 0.2),
             };
+            if light.color != color {
+                light.color = color;
+                if let Some(mut orb) = materials.get_mut(&orb.0) {
+                    orb.emissive = LinearRgba::from(color) * 5.0;
+                }
+            }
             visibility.set_if_neq(Visibility::Inherited);
         }
     }

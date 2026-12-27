@@ -25,6 +25,9 @@ const GO_HOME: f32 = 0.9;
 const FLEE: f32 = 1.25;
 const PROWL: f32 = 1.2;
 
+/// Góc để vòng quanh một ngôi nhà.
+const CORNER: Vec2 = Vec2::new(4.0, 3.5);
+
 #[derive(Component)]
 pub struct Bot {
     home: usize,
@@ -109,7 +112,6 @@ fn next_step(position: Vec2, goal: Goal) -> Vec2 {
     const ENTRY: Vec2 = Vec2::new(0.0, -1.5);
     /// Hình bao ngôi nhà, cộng thêm bề ngang nhân vật.
     const HULL: Vec2 = Vec2::new(3.4, 2.9);
-    const CORNER: Vec2 = Vec2::new(4.0, 3.5);
 
     if let Some(inside) = house_of(position) {
         if let Goal::House(house, spot) = goal
@@ -375,8 +377,49 @@ fn think(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// Mọi chỗ bot đặt chân khi đi giữa các chỗ trốn và quảng trường, hoặc vòng quanh một ngôi nhà.
+    pub fn footsteps() -> Vec<Vec2> {
+        let mut spots: Vec<Vec2> = (0..8).map(|i| Vec2::from_angle(i as f32) * PLAZA).collect();
+        for house in 0..HOUSES {
+            // Chỗ ngủ và góc nép khi sói chặn cửa, xem `think`.
+            for spot in [(1.5, 0.8), (-1.5, 0.8), (1.95, 1.8), (-1.95, 1.8)] {
+                spots.push(from_house(house, spot.into()));
+            }
+        }
+        let mut steps = vec![];
+        for (start, goal) in spots
+            .iter()
+            .flat_map(|a| spots.iter().map(move |b| (*a, *b)))
+        {
+            // Mỗi bot luôn trốn ở một bên nhà nên không có ai băng ngang phòng.
+            let home = house_of(start);
+            let side = |spot| home.map(|house| to_house(house, spot).x > 0.0);
+            if home.is_some() && home == house_of(goal) && side(start) != side(goal) {
+                continue;
+            }
+            let mut at = start;
+            for _ in 0..1000 {
+                steps.push(at);
+                if at.distance(goal) < 0.1 {
+                    break;
+                }
+                at += (next_step(at, reach(goal)) - at).clamp_length_max(0.1);
+            }
+        }
+        for house in 0..HOUSES {
+            let corners = [(1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)]
+                .map(|(x, y)| CORNER * Vec2::new(x, y));
+            for i in 0..400 {
+                let along = i as f32 / 100.0;
+                let (from, to) = (corners[i / 100], corners[(i / 100 + 1) % 4]);
+                steps.push(from_house(house, from.lerp(to, along.fract())));
+            }
+        }
+        steps
+    }
 
     #[test]
     fn nobody_sleeps_in_the_same_house_twice_and_houses_are_not_overcrowded() {

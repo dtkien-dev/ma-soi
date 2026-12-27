@@ -34,15 +34,16 @@ struct Nature {
 /// Cỏ bỏ bớt được ở mức Nhẹ. Cây, đá, bụi thì không, vì chúng che được một phần người.
 #[derive(Component)]
 struct ExtraGrass;
+/// Thứ che kín màn hình khi camera chui vào: tán cây, mái giếng.
 #[derive(Component)]
-struct Tree;
+pub struct Canopy;
 
 pub fn plugin(app: &mut App) {
     // Test chạy không có bộ nạp glTF.
     app.add_systems(Startup, load.run_if(resource_exists::<Assets<Gltf>>))
         .add_systems(
             Update,
-            (plant, thin_grass, open_trees)
+            (plant, thin_grass, open_canopies)
                 .chain()
                 .run_if(resource_exists::<Nature>),
         );
@@ -91,36 +92,18 @@ fn plant(
     };
     nature.planted = true;
 
-    let mut looks = HashMap::new();
-    for (name, handle) in &gltf.named_materials {
-        let Some(paint) = paints.get(handle) else {
-            continue;
-        };
-        let texture = paint.base_color_texture.clone();
-        if let Some(mut image) = texture.as_ref().and_then(|texture| images.get_mut(texture)) {
-            add_mips(&mut image);
+    let looks = looks(gltf, &paints, &mut images, &mut materials);
+    if let Some(look) = gltf
+        .named_materials
+        .get("Ground")
+        .and_then(|ground| looks.get(&ground.id()))
+    {
+        if let Some(mut look) = materials.get_mut(look) {
+            look.uv_transform = Affine2::from_scale(Vec2::splat(GROUND_SIZE / GRASS_TILE));
         }
-        let is_ground = **name == *"Ground";
-        let look = materials.add(StandardMaterial {
-            base_color_texture: texture,
-            perceptual_roughness: 0.95,
-            reflectance: 0.2,
-            alpha_mode: paint.alpha_mode,
-            // Thấy cả hai mặt nhưng không lật normal, nếu không nửa số lá quay lưng lại sẽ đen.
-            cull_mode: paint.cull_mode,
-            double_sided: false,
-            uv_transform: if is_ground {
-                Affine2::from_scale(Vec2::splat(GROUND_SIZE / GRASS_TILE))
-            } else {
-                Affine2::IDENTITY
-            },
-            ..default()
-        });
-        if is_ground {
-            commands.entity(*ground).insert(MeshMaterial3d(look));
-        } else {
-            looks.insert(handle.id(), look);
-        }
+        commands
+            .entity(*ground)
+            .insert(MeshMaterial3d(look.clone()));
     }
 
     let mut put = |name: &str, at: Vec2, height: f32, yaw: f32, extra: bool| {
@@ -137,7 +120,7 @@ fn plant(
                 thing.insert(NotShadowCaster);
             }
             if TREE_MODELS.contains(&name) {
-                thing.insert(Tree);
+                thing.insert(Canopy);
             }
             if extra {
                 thing.insert(ExtraGrass);
@@ -184,6 +167,38 @@ fn plant(
     }
 }
 
+/// Vật liệu thật cho các vật liệu trong file, tra theo mã của vật liệu trong file.
+pub fn looks(
+    gltf: &Gltf,
+    paints: &Assets<GltfMaterial>,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
+) -> HashMap<AssetId<GltfMaterial>, Handle<StandardMaterial>> {
+    let mut looks = HashMap::new();
+    for handle in gltf.named_materials.values() {
+        let Some(paint) = paints.get(handle) else {
+            continue;
+        };
+        let texture = paint.base_color_texture.clone();
+        if let Some(mut image) = texture.as_ref().and_then(|texture| images.get_mut(texture)) {
+            add_mips(&mut image);
+        }
+        let look = materials.add(StandardMaterial {
+            base_color_texture: texture,
+            perceptual_roughness: 0.95,
+            reflectance: 0.2,
+            alpha_mode: paint.alpha_mode,
+            unlit: paint.unlit,
+            // Thấy cả hai mặt nhưng không lật normal, nếu không nửa số lá quay lưng lại sẽ đen.
+            cull_mode: paint.cull_mode,
+            double_sided: false,
+            ..default()
+        });
+        looks.insert(handle.id(), look);
+    }
+    looks
+}
+
 fn thin_grass(settings: Res<Settings>, mut grass: Query<&mut Visibility, With<ExtraGrass>>) {
     let wanted = if settings.quality == Quality::Light {
         Visibility::Hidden
@@ -195,10 +210,10 @@ fn thin_grass(settings: Res<Settings>, mut grass: Query<&mut Visibility, With<Ex
     }
 }
 
-/// Camera chui vào tán thì ẩn cây đó, nếu không lá và cành che kín cả màn hình.
-fn open_trees(
+/// Camera chui vào tán thì ẩn tán đó, nếu không lá và cành che kín cả màn hình.
+fn open_canopies(
     camera: Single<&Transform, With<Camera3d>>,
-    mut trees: Query<(&Transform, &mut Visibility), With<Tree>>,
+    mut trees: Query<(&Transform, &mut Visibility), With<Canopy>>,
 ) {
     let eye = camera.translation;
     for (tree, mut visibility) in &mut trees {
@@ -310,7 +325,7 @@ mod tests {
         let default = Handle::<StandardMaterial>::default();
         let mut things = world.query::<&MeshMaterial3d<StandardMaterial>>();
         assert!(things.iter(world).all(|look| look.0 != default));
-        let mut trees = world.query::<&Tree>();
+        let mut trees = world.query::<&Canopy>();
         assert_eq!(trees.iter(world).count() as u32, TREES * 2);
     }
 

@@ -12,6 +12,7 @@ mod avatar;
 mod bots;
 mod clock;
 mod combat;
+mod houses;
 mod hud;
 mod nature;
 mod net;
@@ -58,6 +59,7 @@ fn game(app: &mut App) {
         avatar::plugin,
         clock::plugin,
         village::plugin,
+        houses::plugin,
         nature::plugin,
         combat::plugin,
         bots::plugin,
