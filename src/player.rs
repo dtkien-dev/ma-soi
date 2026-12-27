@@ -18,6 +18,8 @@ use crate::{
 const MOUSE_SENSITIVITY: f32 = 0.003;
 const CAMERA_DISTANCE: f32 = 5.0;
 const CAMERA_RADIUS: f32 = 0.2;
+/// Camera lùi ra lại nhanh cỡ nào (1/giây).
+const CAMERA_EASE: f32 = 8.0;
 /// Camera gần hơn mức này thì ẩn nhân vật, nếu không sẽ nhìn từ bên trong đầu.
 const HIDE_PLAYER_DISTANCE: f32 = 1.0;
 /// Điểm camera nhìn vào, tính từ tâm nhân vật.
@@ -120,15 +122,27 @@ fn act(
     camera: Single<&OrbitCamera>,
     you: Res<You>,
     watching: Res<Watching>,
+    mut latest: Local<Vec2>,
     mut inputs: MessageWriter<Input>,
     mut orders: MessageWriter<Order>,
 ) {
-    let axis =
-        |positive, negative| f32::from(keys.pressed(positive)) - f32::from(keys.pressed(negative));
+    // Đổi hướng nhanh thì hai phím ngược nhau chồng lên nhau một lúc. Phím bấm sau thắng, nếu để
+    // chúng triệt tiêu thì nhân vật đứng khựng lại.
+    let axis = |latest: &mut f32, positive, negative| {
+        if keys.just_pressed(positive) {
+            *latest = 1.0;
+        } else if keys.just_pressed(negative) {
+            *latest = -1.0;
+        }
+        match (keys.pressed(positive), keys.pressed(negative)) {
+            (true, true) => *latest,
+            (positive, negative) => f32::from(positive) - f32::from(negative),
+        }
+    };
     let steer = Vec3::new(
-        axis(KeyCode::KeyD, KeyCode::KeyA),
+        axis(&mut latest.x, KeyCode::KeyD, KeyCode::KeyA),
         0.0,
-        axis(KeyCode::KeyS, KeyCode::KeyW),
+        axis(&mut latest.y, KeyCode::KeyS, KeyCode::KeyW),
     );
     inputs.write(Input {
         direction: (Quat::from_rotation_y(camera.yaw) * steer.normalize_or_zero()).xz(),
@@ -188,6 +202,8 @@ fn watch(
 }
 
 fn follow(
+    time: Res<Time>,
+    mut shown: Local<f32>,
     physics: SpatialQuery,
     watching: Res<Watching>,
     mut avatars: Query<(&Avatar, &Transform, &mut Visibility)>,
@@ -213,6 +229,10 @@ fn follow(
                 &SpatialQueryFilter::from_mask([Layer::World, Layer::Door]),
             )
             .map_or(CAMERA_DISTANCE, |hit| hit.distance);
+        // Hết bị chắn thì lùi ra từ từ, nếu không mỗi lần đi ngang gốc cây hình lại nhảy mấy mét.
+        *shown += (distance - *shown) * (1.0 - (-CAMERA_EASE * time.delta_secs()).exp());
+        *shown = shown.min(distance);
+        let distance = *shown;
         visibility.set_if_neq(if distance < HIDE_PLAYER_DISTANCE {
             Visibility::Hidden
         } else {

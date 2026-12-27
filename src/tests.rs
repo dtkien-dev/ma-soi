@@ -13,7 +13,7 @@ use bevy::{
     gltf::Gltf,
     input::{
         ButtonState, InputPlugin,
-        keyboard::{Key, KeyboardInput},
+        keyboard::{Key, KeyboardInput, NativeKey},
         mouse::MouseButtonInput,
     },
     prelude::*,
@@ -131,6 +131,19 @@ impl Game {
         self.world()
             .resource_mut::<ButtonInput<KeyCode>>()
             .press(key);
+    }
+
+    /// Nhấn hoặc nhả qua sự kiện bàn phím, để game thấy cả khoảnh khắc vừa nhấn.
+    fn key(&mut self, key_code: KeyCode, state: ButtonState) {
+        let window = self.window;
+        self.world().write_message(KeyboardInput {
+            key_code,
+            logical_key: Key::Unidentified(NativeKey::Unidentified),
+            state,
+            text: None,
+            repeat: false,
+            window,
+        });
     }
 
     fn click(&mut self) {
@@ -251,6 +264,91 @@ fn walks_through_an_open_door_stops_at_the_wall_and_jumps() {
     game.press(KeyCode::Space);
     game.run(0.3);
     assert!(game.get::<Transform>(me).translation.y > 1.5, "phải nhảy");
+}
+
+#[test]
+fn overlapping_opposite_keys_turn_around_instead_of_stopping() {
+    let mut game = Game::solo(Role::Villager);
+    let me = game.me();
+    game.aim(Vec2::new(0.0, 8.0), Vec2::ZERO);
+    for (first, second, side) in [
+        (KeyCode::KeyA, KeyCode::KeyD, Vec2::X),
+        (KeyCode::KeyD, KeyCode::KeyA, Vec2::NEG_X),
+        (KeyCode::KeyW, KeyCode::KeyS, Vec2::Y),
+    ] {
+        game.key(first, ButtonState::Pressed);
+        game.run(0.3);
+        game.key(second, ButtonState::Pressed);
+        game.run(0.3);
+        let velocity = game.get::<LinearVelocity>(me).xz();
+        assert!(velocity.dot(side) > 4.5, "{second:?} bấm sau: {velocity}");
+        // Nhả phím bấm sau thì quay lại theo phím còn giữ.
+        game.key(second, ButtonState::Released);
+        game.run(0.3);
+        let velocity = game.get::<LinearVelocity>(me).xz();
+        assert!(velocity.dot(side) < -4.5, "còn giữ {first:?}: {velocity}");
+        game.key(first, ButtonState::Released);
+        game.run(0.3);
+    }
+}
+
+#[test]
+fn walking_diagonally_into_a_wall_slides_along_it() {
+    let mut game = Game::solo(Role::Villager);
+    let me = game.me();
+    // Mặt trước nhà số 0 ở z = 17.6.
+    game.aim(Vec2::new(3.0, 16.5), Vec2::new(3.0, 20.0));
+    game.press(KeyCode::KeyW);
+    game.press(KeyCode::KeyD);
+    game.run(0.6);
+    let velocity = game.get::<LinearVelocity>(me).0;
+    assert!(velocity.x < -3.3, "bị rít vào tường: {velocity}");
+}
+
+/// Mỗi clip người đóng vai mình đang phát đã đi được bao nhiêu phần của vòng (0 tới 1).
+fn strides(game: &mut Game) -> Vec<f32> {
+    let me = game.me();
+    let world = game.app.world_mut();
+    let mut children = world.query::<&Children>();
+    let mut players = world.query::<(&AnimationPlayer, &AnimationGraphHandle)>();
+    let (player, graph) = children
+        .query(world)
+        .iter_descendants(me)
+        .find_map(|part| players.get(world, part).ok())
+        .expect("phải có mô hình");
+    let graph = world.resource::<Assets<AnimationGraph>>().get(&graph.0);
+    let clips = world.resource::<Assets<AnimationClip>>();
+    player
+        .playing_animations()
+        .map(|(&node, playing)| {
+            let AnimationNodeType::Clip(clip) = &graph.unwrap().get(node).unwrap().node_type else {
+                panic!("node không phải clip");
+            };
+            playing.seek_time() / clips.get(clip).unwrap().duration()
+        })
+        .collect()
+}
+
+#[test]
+fn feet_keep_their_stride_when_starting_to_run() {
+    let mut game = Game::build(Mode::Solo, true);
+    game.app.insert_resource(Wish(Some(Role::Villager)));
+    game.wait_for_models();
+    game.run(1.0);
+    game.aim(Vec2::new(-6.0, 8.0), Vec2::new(6.0, 8.0));
+    game.press(KeyCode::KeyW);
+    game.run(0.6);
+    assert_eq!(strides(&mut game).len(), 1, "đang chạy bộ đều");
+    game.press(KeyCode::ShiftLeft);
+    for _ in 0..30 {
+        game.run(1.0 / 60.0);
+        if let [one, other] = strides(&mut game)[..] {
+            let apart = (one - other).abs();
+            assert!(apart.min(1.0 - apart) < 0.1, "lệch bước: {one} và {other}");
+            return;
+        }
+    }
+    panic!("không đổi sang chạy nhanh");
 }
 
 #[test]
@@ -787,7 +885,7 @@ fn play_bots() -> bool {
     let slot = game.get::<Avatar>(me).0;
     game.world()
         .entity_mut(me)
-        .remove::<Human>()
+        .remove_with_requires::<Human>()
         .insert(Bot::new(slot));
     let mut at_nightfall = (0, 0);
     for _ in 0..2000 {
@@ -916,6 +1014,7 @@ fn guest_leaving_is_replaced_by_a_bot() {
     host.app.disconnect_client(&mut client.app);
     host.run(0.5);
     assert!(host.app.world().get::<Bot>(guest).is_some());
+    assert!(host.app.world().get::<Friction>(guest).is_none());
     assert_eq!(host.round().humans, 1);
     assert_eq!(host.round().stage, Stage::Playing);
 }

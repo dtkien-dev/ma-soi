@@ -116,6 +116,8 @@ impl Act {
 }
 
 const FILES: [&str; 3] = ["villager.glb", "villager_f.glb", "wolf.glb"];
+/// Các clip bước chân. Trong file, chân trái và chân phải của chúng chạm đất cùng một nhịp.
+const STRIDES: [&str; 3] = ["Walk_Loop", "Jog_Fwd_Loop", "Sprint_Loop"];
 const DEATH: &str = "Death01";
 const HEAD: &str = "Head";
 const FADE: Duration = Duration::from_millis(150);
@@ -140,7 +142,8 @@ fn seat(owner: (Option<&Avatar>, Option<&Corpse>)) -> (u8, bool) {
 struct Model {
     file: Handle<Gltf>,
     graph: Handle<AnimationGraph>,
-    clips: HashMap<Box<str>, AnimationNodeIndex>,
+    /// Kèm thời lượng (giây) để đổi clip mà vẫn giữ nhịp chân.
+    clips: HashMap<Box<str>, (AnimationNodeIndex, f32)>,
 }
 
 /// Mô hình và vật liệu dùng chung cho mọi nhân vật.
@@ -423,6 +426,7 @@ fn rig(
     ready: On<WorldInstanceReady>,
     mut wardrobe: ResMut<Wardrobe>,
     gltfs: Res<Assets<Gltf>>,
+    clips: Res<Assets<AnimationClip>>,
     mut graphs: ResMut<Assets<AnimationGraph>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     owners: Query<&ChildOf>,
@@ -455,7 +459,8 @@ fn rig(
         let mut graph = AnimationGraph::new();
         for (name, clip) in &gltf.named_animations {
             let node = graph.add_clip(clip.clone(), 1.0, graph.root);
-            model.clips.insert(name.clone(), node);
+            let length = clips.get(clip).map_or(1.0, AnimationClip::duration);
+            model.clips.insert(name.clone(), (node, length));
         }
         model.graph = graphs.add(graph);
     }
@@ -492,7 +497,7 @@ fn rig(
                 gait(form, 0.0, false).0
             };
             let mut transitions = AnimationTransitions::new();
-            if let Some(&node) = model.clips.get(clip) {
+            if let Some(&(node, _)) = model.clips.get(clip) {
                 let playing = transitions.play(&mut player, node, Duration::ZERO);
                 if !dead {
                     playing.repeat();
@@ -607,7 +612,8 @@ fn animate(
         if moved.length() < 3.0 {
             let speed = moved.xz().length() / delta;
             state.speed += (speed - state.speed) * (12.0 * delta).min(1.0);
-            state.air = if moved.y.abs() / delta > 1.0 {
+            // Đâm vào tường thân nảy lên xuống hơn 1 m/s một chút, chưa phải là nhảy.
+            state.air = if moved.y.abs() / delta > 2.0 {
                 0.2
             } else {
                 state.air - delta
@@ -628,17 +634,31 @@ fn animate(
         else {
             continue;
         };
-        let Some(&node) = wardrobe
+        let Some(clips) = wardrobe
             .as_ref()
-            .and_then(|wardrobe| wardrobe.models[model(avatar.0, *form)].clips.get(clip))
+            .map(|wardrobe| &wardrobe.models[model(avatar.0, *form)].clips)
         else {
             continue;
         };
+        let Some(&(node, length)) = clips.get(clip) else {
+            continue;
+        };
         if doll.clip != clip {
+            // Các clip đi và chạy bước cùng nhịp: vào đúng chỗ chân đang bước, nếu không mỗi lần
+            // đổi tốc độ hay đổi hướng chân lại giật về đầu clip.
+            let stride = clips
+                .get(doll.clip)
+                .filter(|_| STRIDES.contains(&doll.clip) && STRIDES.contains(&clip))
+                .and_then(|&(old, old_length)| {
+                    Some(player.animation(old)?.seek_time() / old_length * length)
+                });
             doll.clip = clip;
             let playing = transitions.play(&mut player, node, FADE);
             if state.act.is_none() {
                 playing.repeat();
+            }
+            if let Some(stride) = stride {
+                playing.seek_to(stride);
             }
         }
         if let Some(playing) = player.animation_mut(node) {

@@ -2,6 +2,7 @@
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 
+use avian3d::prelude::{CoefficientCombine, Friction};
 use bevy::{platform::collections::HashMap, prelude::*};
 use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -88,7 +89,11 @@ pub struct Round {
 }
 
 /// Nhân vật do người thật điều khiển.
+///
+/// Không có ma sát, nếu không người đi chéo vào tường bị rít lại còn nửa tốc độ. Bot vẫn giữ ma
+/// sát: bỏ đi thì bot dân chạy thoát dễ hơn hẳn và lệch cân bằng (dân thắng 35/48 ván, trước là 47/96).
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
+#[require(Friction = Friction::ZERO.with_combine_rule(CoefficientCombine::Min))]
 pub struct Human(pub ClientId);
 
 /// Sổ tay của server, không gửi cho ai.
@@ -692,7 +697,7 @@ fn stand_up(
     for (entity, human, avatar) in &humans {
         if human.0 == client {
             let mut entity = commands.entity(entity);
-            entity.remove::<Human>();
+            entity.remove_with_requires::<Human>();
             if let Some(avatar) = avatar {
                 entity.insert((Bot::new(avatar.0), Intent::default()));
             }
