@@ -21,6 +21,9 @@ pub const SLOTS: u8 = 8;
 const WOLVES: usize = 2;
 /// Cả bầy chỉ ăn được từng này người mỗi đêm.
 const KILLS_PER_NIGHT: u32 = 1;
+/// Đêm còn lại bao lâu sau khi bầy đã ăn. Lâu hơn hẳn thời gian nhỏ máu, để chỗ vệt máu dừng không
+/// phải là chỗ sói hóa lại thành người.
+const AFTER_FEAST: f32 = 20.0;
 /// Hoàng hôn 90 giây: họp làng, truy nã, rồi còn lại để về nhà.
 pub const VOTE_TIME: f32 = 30.0;
 pub const HUNT_END: f32 = 65.0;
@@ -108,6 +111,9 @@ pub struct Table {
     /// Người mà bot nghi ngờ hôm nay.
     suspect: Option<u8>,
     told: HashMap<ClientId, You>,
+    /// Kết quả soi của Tiên tri. Mỗi ván chỉ có một Tiên tri nên không cần ghi của ai; giữ ở đây thay
+    /// vì trên nhân vật để chết rồi được cứu vẫn còn nhớ.
+    pub seen: [Option<bool>; SLOTS as usize],
 }
 
 impl Table {
@@ -242,37 +248,52 @@ fn hear_orders(
     clock: Res<Clock>,
     mut round: Single<&mut Round>,
     mut table: ResMut<Table>,
-    avatars: Query<(&Avatar, &Transform, Option<&Human>)>,
+    avatars: Query<(&Avatar, &Transform, Option<&Human>, &Role)>,
     mut news: MessageWriter<ToClients<News>>,
     mut noises: MessageWriter<ToClients<Sound>>,
 ) {
     let table = &mut *table;
     for FromClient { client_id, message } in orders.read() {
-        let me = avatars
+        let body = avatars
             .iter()
-            .find(|(_, _, human)| human.is_some_and(|human| human.0 == *client_id))
-            .map(|(avatar, ..)| avatar.0);
+            .find(|(_, _, human, _)| human.is_some_and(|human| human.0 == *client_id));
+        let me = body.map(|(avatar, ..)| avatar.0);
+        let night = clock.phase() == Phase::Night;
         match (*message, me) {
-            (Order::Vote(target), Some(me)) => {
-                if round.stage != Stage::Playing
-                    || !avatars.iter().any(|(avatar, ..)| avatar.0 == target)
-                {
-                    continue;
-                }
-                if clock.phase() == Phase::Dusk && clock.elapsed() < VOTE_TIME {
-                    round.votes[me as usize] = Some(target);
-                } else if clock.phase() != Phase::Night && me != target {
-                    news.write(tell_all(format!(
-                        "{}: \"Tôi nghi {} là sói!\"",
-                        name(me),
-                        name(target)
-                    )));
-                }
+            (Order::Vote(target), _) if target < SLOTS && round.stage == Stage::Playing => {
+                let voting = clock.phase() == Phase::Dusk && clock.elapsed() < VOTE_TIME;
+                let refusal = match me {
+                    None => "Bạn không còn trong ván nên không bỏ phiếu được.".into(),
+                    // Tiên tri đang soi, `use_skills` lo và tự trả lời.
+                    Some(_) if night && body.is_some_and(|body| *body.3 == Role::Seer) => continue,
+                    Some(_) if !avatars.iter().any(|(avatar, ..)| avatar.0 == target) => {
+                        format!("{} đã chết, hãy chọn người khác.", name(target))
+                    }
+                    Some(me) if voting => {
+                        round.votes[me as usize] = Some(target);
+                        continue;
+                    }
+                    Some(_) if night => "Ban đêm không tố cáo được.".into(),
+                    Some(me) if me == target => "Không thể tự tố cáo mình.".into(),
+                    Some(me) => {
+                        news.write(tell_all(format!(
+                            "{}: \"Tôi nghi {} là sói!\"",
+                            name(me),
+                            name(target)
+                        )));
+                        continue;
+                    }
+                };
+                news.write(tell(*client_id, refusal));
             }
             (Order::Haunt(target), None) => {
-                if let Some((_, body, _)) = avatars.iter().find(|(avatar, ..)| avatar.0 == target) {
+                if let Some((_, body, ..)) = avatars.iter().find(|(avatar, ..)| avatar.0 == target)
+                {
                     noises.write(Noise::Ghost.at(body.translation));
                 }
+            }
+            (Order::Ready, _) if round.stage == Stage::Playing && clock.phase() != Phase::Day => {
+                news.write(tell(*client_id, "Chỉ bỏ qua được ban ngày.".into()));
             }
             (Order::Ready, _) if !table.ready.contains(client_id) => table.ready.push(*client_id),
             _ => {}
@@ -306,6 +327,7 @@ fn run_stage(
         table.kills = 0;
         table.phase = None;
         table.suspect = None;
+        table.seen = default();
         for slot in 0..SLOTS {
             let human = slots
                 .iter()
@@ -398,14 +420,15 @@ fn change_phase(
     let phase = clock.phase();
     // Sói no thì đêm kết thúc sớm, chừa vài giây để chuồn khỏi hiện trường.
     if phase == Phase::Night && table.sated() {
-        clock.hurry(12.0);
+        clock.hurry(AFTER_FEAST);
     }
     if table.phase.replace(phase) == Some(phase) {
         return;
     }
+    // Xóa ở mọi pha: để sót tới sáng hôm sau thì `run_stage` tua mất cả ngày trước khi chiêu được nạp lại.
+    table.ready.clear();
     match phase {
         Phase::Day => {
-            table.ready.clear();
             for (_, role, mut status) in &mut avatars {
                 // Mỗi loại bình của Phù thủy chỉ dùng được một lần cả ván.
                 status.skill_ready |= *role != Role::Witch;
@@ -440,6 +463,8 @@ fn change_phase(
             noises.write(Noise::Rooster.everywhere());
             for (_, _, mut status) in &mut avatars {
                 status.shield = false;
+                // Về hình người mà còn nhỏ máu thì ai nhìn cũng biết là sói.
+                status.bloody = 0.0;
             }
             for mut door in &mut doors {
                 door.health = DOOR_HEALTH;
@@ -578,6 +603,8 @@ fn inform(
         Option<&Human>,
         Has<LastShot>,
     )>,
+    // Cả xác: Tiên tri đã chết vẫn nhớ mình soi được gì.
+    owners: Query<(&Human, &Role)>,
     mut messages: MessageWriter<ToClients<You>>,
 ) {
     let pack: Vec<u8> = avatars
@@ -590,7 +617,7 @@ fn inform(
         let mine = avatars
             .iter()
             .find(|(.., human, _)| human.is_some_and(|human| human.0 == *client));
-        let you = mine.map_or(
+        let mut you = mine.map_or(
             You::default(),
             |(avatar, role, status, attack, _, last_shot)| {
                 let playing = round.stage != Stage::Lobby;
@@ -609,9 +636,17 @@ fn inform(
                     tool_ready: status.tool_ready,
                     poison_ready: status.poison_ready,
                     last_shot,
+                    bloody: status.bloody > 0.0,
+                    seen: default(),
                 }
             },
         );
+        if owners
+            .iter()
+            .any(|(human, role)| human.0 == *client && *role == Role::Seer)
+        {
+            you.seen = table.seen;
+        }
         if table.told.get(client) != Some(&you) {
             table.told.insert(*client, you.clone());
             messages.write(ToClients {

@@ -52,22 +52,26 @@ Chưa có bản cho trình duyệt và điện thoại.
 |---|---|---|
 | Ngày | 90 giây | Quan sát, gia cố cửa, lần theo vết máu, tố cáo. Mọi người bấm Enter để bỏ qua |
 | Hoàng hôn | 90 giây | 30 giây bỏ phiếu, 35 giây truy nã người nhiều phiếu nhất, rồi về nhà |
-| Đêm | 120 giây | Sói hiện hình đi săn. Cả bầy chỉ cắn chết được một người mỗi đêm |
+| Đêm | 120 giây | Sói hiện hình đi săn. Cả bầy chỉ cắn chết được một người mỗi đêm, cắn xong thì trời sáng sau 20 giây |
 | Bình minh | 15 giây | Sói về hình người, cửa được sửa |
 
 - **Dân thắng** khi hết sói. **Sói thắng** khi số sói bằng hoặc hơn số người còn lại.
 - Cần 3 phiếu (hoặc quá nửa khi làng còn 3 người) và không hòa thì mới có người bị truy nã.
 - Chỉ đánh được sói đang hiện hình hoặc người bị truy nã. Đánh người khác thì tự mất máu, trừ lúc
   cả làng đang truy nã hoặc bạn đang được Kỵ sĩ hiệu triệu.
+- Phiếu kín: ai cũng thấy tổng số phiếu của từng người, nhưng chỉ thấy lá phiếu của chính mình.
+- Sói vừa cắn xong thì nhỏ máu: 3 giây đầu thành vệt dày, đủ để biết nó chạy về hướng nào, rồi thưa dần
+  và hết sau 10 giây. Sói bấm E cạnh giếng giữa làng để rửa thì hết nhỏ máu ngay, nhưng ở gần sẽ nghe
+  tiếng nước và còn lại một vết máu bên giếng.
 - Người chết theo dõi người còn sống và gây tiếng động được.
 
 ## Vai
 
 | Vai | Khả năng |
 |---|---|
-| Ma sói | Đêm: vồ chết người, phá cửa bằng 3 cú. Trượt thì choáng 2 giây |
+| Ma sói | Đêm: vồ chết người, phá cửa bằng 3 cú. Trượt thì choáng 2 giây. E cạnh giếng: rửa máu |
 | Kỵ sĩ | Q: hiệu triệu, người ở gần đánh đau gấp đôi và bot dám đánh sói, nhưng lộ vai. Mỗi đêm đỡ được một cú vồ |
-| Tiên tri | Q ban đêm: soi một người, phải đứng yên và phát sáng 3 giây |
+| Tiên tri | Ban đêm, mỗi đêm một lần: bấm 1-8 để soi một người ở bất cứ đâu, hoặc Q để soi người trước mặt. Phải đứng yên và phát sáng 3 giây. Kết quả ghi cạnh tên trong danh sách, chỉ mình bạn thấy |
 | Bảo vệ | Q từ hoàng hôn: đặt khiên lên một người, không chọn cùng người hai lần liền |
 | Phù thủy | Q: cứu sống một cái xác. R: đầu độc một người. Mỗi bình dùng một lần cả ván |
 | Thợ săn | Khi gục được bắn một phát cuối |
@@ -76,7 +80,9 @@ Chưa có bản cho trình duyệt và điện thoại.
 ## Phím
 
 Bấm chuột để xoay camera, Esc thả chuột, Esc lần nữa mở hoặc đóng Cài đặt, WASD đi, Shift chạy, Space nhảy, chuột trái đánh hoặc vồ,
-Q tuyệt chiêu, E gia cố cửa (ngày) hoặc ném đuốc làm chậm sói (đêm), 1-8 bỏ phiếu hoặc tố cáo.
+Q tuyệt chiêu của vai, R bình độc (chỉ Phù thủy), 1-8 bỏ phiếu hoặc tố cáo (Tiên tri ban đêm: soi), Enter bỏ qua ngày.
+E là đồ dùng vai nào cũng có: gia cố cửa (ngày) hoặc ném đuốc làm chậm sói (đêm).
+Góc dưới màn hình chỉ hiện những phím dùng được ngay lúc đó.
 Chơi một mình thì giữ T để tua thời gian.
 
 ## Cài đặt

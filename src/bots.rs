@@ -9,7 +9,7 @@ use crate::{
     clock::{Clock, Phase},
     combat::{Attack, Intent, Status, yaw_of},
     net::Server,
-    round::{HUNT_END, Role, Round, SLOTS, Stage, VOTE_TIME, random},
+    round::{HUNT_END, Role, Round, SLOTS, Stage, Table, VOTE_TIME, random},
     village::{Door, HOUSES, from_house, house_of, indoors, to_house},
 };
 
@@ -223,6 +223,7 @@ fn think(
     round: Option<Single<&Round>>,
     everyone: Query<(Entity, &Avatar, &Role, &Form, &Transform)>,
     doors: Query<&Door>,
+    table: Res<Table>,
     mut bots: Query<BotParts>,
 ) {
     let Some(round) = round else { return };
@@ -281,7 +282,7 @@ fn think(
                 position,
             );
             match prey {
-                Some(prey) if clock.remaining() > RETREAT => {
+                Some(prey) if clock.remaining() > RETREAT && !table.sated() => {
                     let shelter = house_of(prey.at);
                     let locked =
                         shelter.filter(|&house| intact[house] && !indoors(house, position));

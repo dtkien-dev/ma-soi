@@ -14,9 +14,9 @@ use crate::{
     avatar::{Aura, Avatar, Blood, Controls, Corpse, Form, Layer, Pose, name},
     clock::{Clock, Phase},
     net::{Input, News, Order, Server},
-    round::{Human, Role, Round, Stage, Table, tell, tell_all},
+    round::{Human, Role, Round, SLOTS, Stage, Table, tell, tell_all},
     sound::{Noise, Sound},
-    village::{DOOR_HEALTH, Door, from_house},
+    village::{DOOR_HEALTH, Door, at_well, from_house},
 };
 
 pub const MAX_HEALTH: u8 = 5;
@@ -37,7 +37,9 @@ const TORCH_SLOW: f32 = 5.0;
 const VISION_TIME: f32 = 3.0;
 const LAST_SHOT_TIME: f32 = 6.0;
 const REINFORCED_DOOR: u8 = 5;
-const BLEED_TIME: f32 = 8.0;
+/// Vệt máu dày trong vài giây đầu, đủ chỉ hướng sói chạy, rồi chỉ còn vài giọt thưa.
+const BLEED_TIME: f32 = 10.0;
+const BLEED_THIN: f32 = 7.0;
 
 /// Điều nhân vật muốn làm trong khung hình này. Số thực là góc nhìn quanh trục Y.
 #[derive(Component, Default)]
@@ -50,6 +52,8 @@ pub struct Intent {
     pub skill: Option<f32>,
     pub tool: Option<f32>,
     pub poison: Option<f32>,
+    /// Ghế mà Tiên tri muốn soi.
+    pub look: Option<u8>,
 }
 
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
@@ -173,6 +177,7 @@ fn listen(
                 Order::Skill(yaw) if yaw.is_finite() => intent.skill = Some(yaw),
                 Order::Tool(yaw) if yaw.is_finite() => intent.tool = Some(yaw),
                 Order::Poison(yaw) if yaw.is_finite() => intent.poison = Some(yaw),
+                Order::Vote(target) if target < SLOTS => intent.look = Some(target),
                 _ => {}
             }
         }
@@ -247,14 +252,22 @@ fn attack(
         &mut Attack,
         &mut TnuaController<Controls>,
         Option<&mut LastShot>,
+        Option<&Human>,
     )>,
     targets: Query<(&Avatar, &Form)>,
     mut doors: Query<(&mut Door, &GlobalTransform)>,
     mut noises: MessageWriter<ToClients<Sound>>,
+    mut news: MessageWriter<ToClients<News>>,
     mut commands: Commands,
 ) {
     let delta = time.delta_secs();
-    for (me, body, status, mut intent, mut state, mut controller, last_shot) in &mut avatars {
+    for (me, body, status, mut intent, mut state, mut controller, last_shot, human) in &mut avatars
+    {
+        let mut say = |text: &str| {
+            if let Some(human) = human {
+                news.write(tell(human.0, text.into()));
+            }
+        };
         let strike = intent.strike.take();
         let at = body.translation;
         if let Some(mut last_shot) = last_shot {
@@ -309,6 +322,7 @@ fn attack(
                                 victim: me,
                                 damage: 1,
                             });
+                            say("Đánh người không bị truy nã: bạn tự mất 1 máu.");
                         }
                     }
                     Attack::Recovering(HIT_RECOVERY)
@@ -327,6 +341,7 @@ fn attack(
                 match hit {
                     Some(hit) if targets.contains(hit.entity) => {
                         if table.sated() {
+                            say("Đêm nay bầy đã no, không cắn thêm được.");
                             Attack::Recovering(MISS_STUN)
                         } else {
                             commands.trigger(Bite {
@@ -363,6 +378,7 @@ fn attack(
 fn use_skills(
     clock: Res<Clock>,
     round: Single<&Round>,
+    mut table: ResMut<Table>,
     physics: SpatialQuery,
     mut casters: Query<
         (
@@ -387,6 +403,8 @@ fn use_skills(
     let dark = night || clock.phase() == Phase::Dusk;
     for (me, avatar, role, body, mut intent, human) in &mut casters {
         let (skill, poison) = (intent.skill.take(), intent.poison.take());
+        // Phím số chỉ là soi khi Tiên tri bấm ban đêm; lúc khác là bỏ phiếu, xem `hear_orders`.
+        let look = intent.look.take().filter(|_| night && *role == Role::Seer);
         if round.stage != Stage::Playing {
             continue;
         }
@@ -401,12 +419,32 @@ fn use_skills(
             aim(&physics, me, at, yaw, reach)
                 .and_then(|hit| targets.get(hit).ok().map(|target| (hit, target)))
         };
-        let ready = statuses
-            .get(me)
-            .is_ok_and(|(status, attack, _)| status.skill_ready && *attack == Attack::Ready);
-        if let Some(yaw) = skill
-            && ready
+        let (skill_ready, poison_ready, calm) =
+            statuses
+                .get(me)
+                .map_or((false, false, false), |(status, attack, _)| {
+                    (
+                        status.skill_ready,
+                        status.poison_ready,
+                        *attack == Attack::Ready,
+                    )
+                });
+        let refusal = match role {
+            Role::Wolf => Some("Ma sói không có phím Q. Đêm xuống, bấm chuột trái để vồ."),
+            Role::Villager => Some("Dân làng không có tuyệt chiêu."),
+            Role::Hunter => Some("Thợ săn không có phím Q. Khi gục bạn được bắn một phát."),
+            Role::Witch if !skill_ready => Some("Bình cứu chỉ dùng được một lần cả ván."),
+            _ if !skill_ready => Some("Tuyệt chiêu đã dùng, sáng mai mới có lại."),
+            _ if !calm => Some("Đang choáng, chờ một chút."),
+            _ => None,
+        };
+        // Soi theo số không cần hướng nhìn.
+        let skill = skill.or(look.map(|_| 0.0));
+        if skill.is_some()
+            && let Some(refusal) = refusal
         {
+            say(refusal.into());
+        } else if let Some(yaw) = skill {
             let used = match role {
                 Role::Wolf | Role::Villager | Role::Hunter => false,
                 Role::Knight => {
@@ -427,9 +465,18 @@ fn use_skills(
                     say("Chỉ soi được vào ban đêm.".into());
                     false
                 }
-                Role::Seer => match aimed(yaw, 10.0) {
-                    Some((_, (target, target_role, _))) => {
-                        let verdict = if *target_role == Role::Wolf {
+                Role::Seer if look == Some(avatar.0) => {
+                    say("Không cần tự soi mình.".into());
+                    false
+                }
+                Role::Seer => match look.map_or_else(
+                    || aimed(yaw, 10.0).map(|(_, target)| target),
+                    |slot| targets.iter().find(|(target, ..)| target.0 == slot),
+                ) {
+                    Some((target, target_role, _)) => {
+                        let wolf = *target_role == Role::Wolf;
+                        table.seen[target.0 as usize] = Some(wolf);
+                        let verdict = if wolf {
                             "LÀ SÓI"
                         } else {
                             "không phải sói"
@@ -442,7 +489,10 @@ fn use_skills(
                         true
                     }
                     None => {
-                        say("Hãy nhìn thẳng vào một người trong vòng 10 m.".into());
+                        say(look.map_or(
+                            "Hãy nhìn thẳng vào một người trong vòng 10 m.".into(),
+                            |slot| format!("{} đã chết, hãy chọn người khác.", name(slot)),
+                        ));
                         false
                     }
                 },
@@ -497,13 +547,10 @@ fn use_skills(
                 status.skill_ready = false;
             }
         }
-        if let Some(yaw) = poison
-            && *role == Role::Witch
-            && statuses
-                .get(me)
-                .is_ok_and(|(status, ..)| status.poison_ready)
-        {
+        if let Some(yaw) = poison {
             match aimed(yaw, 6.0) {
+                _ if *role != Role::Witch => say("Chỉ Phù thủy có bình độc.".into()),
+                _ if !poison_ready => say("Bình độc chỉ dùng được một lần cả ván.".into()),
                 Some((victim, _)) => {
                     commands.trigger(Die { victim });
                     if let Ok((mut status, ..)) = statuses.get_mut(me) {
@@ -519,31 +566,60 @@ fn use_skills(
     }
 }
 
-/// Phím E: ban ngày gia cố cửa gần nhất, trời tối thì ném đuốc.
+/// Phím E: ban ngày gia cố cửa gần nhất, trời tối thì ném đuốc; sói hiện hình thì rửa máu ở giếng.
 fn use_tools(
     clock: Res<Clock>,
     round: Single<&Round>,
     physics: SpatialQuery,
-    mut avatars: Query<(Entity, &Transform, &mut Intent, Option<&Human>)>,
+    mut avatars: Query<(Entity, &Transform, &mut Intent, Option<&Human>), Without<LastShot>>,
     forms: Query<&Form>,
     mut statuses: Query<&mut Status>,
     mut doors: Query<&mut Door>,
     mut noises: MessageWriter<ToClients<Sound>>,
     mut news: MessageWriter<ToClients<News>>,
+    mut commands: Commands,
 ) {
     for (me, body, mut intent, human) in &mut avatars {
         let Some(yaw) = intent.tool.take() else {
             continue;
         };
-        let is_wolf_now = forms.get(me).is_ok_and(|form| *form == Form::Wolf);
-        if round.stage != Stage::Playing
-            || is_wolf_now
-            || !statuses.get(me).is_ok_and(|status| status.tool_ready)
-        {
+        if round.stage != Stage::Playing {
             continue;
         }
         let at = body.translation;
-        let result = if matches!(clock.phase(), Phase::Day | Phase::Dusk) {
+        let is_wolf_now = forms.get(me).is_ok_and(|form| *form == Form::Wolf);
+        let (tool_ready, bloody) = statuses.get(me).map_or((false, false), |status| {
+            (status.tool_ready, status.bloody > 0.0)
+        });
+        let light = matches!(clock.phase(), Phase::Day | Phase::Dusk);
+        let result = if is_wolf_now && bloody && at_well(at.xz()) {
+            if let Ok(mut status) = statuses.get_mut(me) {
+                status.bloody = 0.0;
+            }
+            // Tiếng nước phát từ giếng, và chỉ để lại máu: cả làng biết có sói rửa, không biết là ai.
+            noises.write(Noise::Splash.at(Vec3::Y));
+            let side = at.xz().normalize_or(Vec2::X) * 2.0;
+            commands.spawn((
+                Replicated,
+                Blood,
+                Pose {
+                    at: Vec3::new(side.x, 0.02, side.y),
+                    yaw: 0.0,
+                },
+            ));
+            // `Err` vì không tốn lượt đồ dùng.
+            Err("Đã rửa sạch máu, nhưng còn một vết bên giếng.")
+        } else if is_wolf_now && bloody {
+            Err("Hãy tới sát giếng giữa làng để rửa máu.")
+        } else if is_wolf_now {
+            Err("Đang là sói thì không dùng được đồ nghề.")
+        } else if !tool_ready && light {
+            Err("Đồ nghề đã dùng, đêm xuống mới có lại.")
+        } else if !tool_ready {
+            Err("Đồ nghề đã dùng, sáng mai mới có lại.")
+        } else if clock.phase() == Phase::Dawn {
+            Err("Sói đã về hình người, không cần ném đuốc nữa.")
+        } else if light {
             let door = doors
                 .iter_mut()
                 .find(|door| from_house(door.house, Vec2::new(0.0, -2.4)).distance(at.xz()) < 3.5);
@@ -594,10 +670,11 @@ fn pass_time(
             aura.set_if_neq(Aura::None);
         }
         if status.bloody > 0.0 {
-            // Nhỏ một giọt mỗi 0.8 giây.
-            let before = (status.bloody / 0.8).ceil();
+            // Giây giữa hai giọt.
+            let gap = if status.bloody > BLEED_THIN { 0.6 } else { 2.4 };
+            let before = (status.bloody / gap).ceil();
             status.bloody -= delta;
-            if (status.bloody / 0.8).ceil() < before {
+            if (status.bloody / gap).ceil() < before {
                 commands.spawn((
                     Replicated,
                     Blood,

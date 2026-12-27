@@ -25,6 +25,7 @@ pub enum Noise {
     Horn,
     Gun,
     Fire,
+    Splash,
     Ghost,
     Rooster,
     Win,
@@ -38,7 +39,7 @@ pub struct Sound {
 }
 
 impl Noise {
-    const ALL: [Noise; 15] = [
+    const ALL: [Noise; 16] = [
         Noise::Howl,
         Noise::Growl,
         Noise::Bite,
@@ -51,6 +52,7 @@ impl Noise {
         Noise::Horn,
         Noise::Gun,
         Noise::Fire,
+        Noise::Splash,
         Noise::Ghost,
         Noise::Rooster,
         Noise::Win,
@@ -77,6 +79,7 @@ impl Noise {
             Noise::Bell | Noise::Win => 2.0,
             Noise::Horn | Noise::Ghost => 1.5,
             Noise::Rooster => 1.3,
+            Noise::Splash => 1.0,
             Noise::Growl | Noise::Break | Noise::Clang | Noise::Gun | Noise::Fire => 0.6,
             Noise::Bite | Noise::Punch | Noise::Hurt | Noise::Knock => 0.25,
         }
@@ -112,6 +115,12 @@ impl Noise {
             ),
             Noise::Gun => (60.0, 0.9, fade * fade * fade),
             Noise::Fire => (120.0, 0.85, 0.5 * (life * 6.0).min(1.0) * fade),
+            // Ba đợt vốc nước, cao độ lên xuống như bọt sủi.
+            Noise::Splash => (
+                520.0 + (t * 75.0).sin() * 260.0,
+                0.7,
+                0.8 * (1.0 - (life * 3.0).fract()) * fade.sqrt(),
+            ),
             Noise::Ghost => (
                 420.0 + (t * 11.0).sin() * 60.0,
                 0.05,

@@ -87,6 +87,11 @@ pub fn tree_spot(i: u32) -> Vec2 {
     Vec2::new(angle.sin(), angle.cos()) * radius
 }
 
+/// Đủ gần giếng (bán kính 1,4 m) để với tay xuống nước.
+pub fn at_well(point: Vec2) -> bool {
+    point.length() < 3.0
+}
+
 /// Tính cả người đang đứng trong khung cửa.
 fn in_house(house: usize, point: Vec2) -> bool {
     let local = to_house(house, point);
