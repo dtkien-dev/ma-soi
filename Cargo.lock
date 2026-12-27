@@ -4144,7 +4144,7 @@ dependencies = [
 
 [[package]]
 name = "ma-soi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "avian3d",
  "bevy",

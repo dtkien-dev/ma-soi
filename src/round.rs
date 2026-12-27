@@ -82,10 +82,12 @@ pub enum Stage {
 pub struct Round {
     pub clock: f32,
     pub stage: Stage,
+    /// Người thật còn sống, và bao nhiêu người trong số đó muốn bỏ qua ngày.
     pub humans: u8,
     pub ready: u8,
     pub doors: [u8; HOUSES],
-    pub votes: [Option<u8>; SLOTS as usize],
+    /// Tổng số phiếu của từng ghế. Phiếu kín nên ai bầu ai chỉ nằm trong `Table`.
+    pub votes: [u8; SLOTS as usize],
     pub wanted: Option<u8>,
     /// Vai đã lộ: người chết, hoặc tất cả khi hết ván.
     pub roles: [Option<Role>; SLOTS as usize],
@@ -108,8 +110,10 @@ pub struct Table {
     ready: Vec<ClientId>,
     over_left: f32,
     phase: Option<Phase>,
+    /// Ghế nào bỏ phiếu cho ghế nào.
+    pub votes: [Option<u8>; SLOTS as usize],
     /// Người mà bot nghi ngờ hôm nay.
-    suspect: Option<u8>,
+    pub suspect: Option<u8>,
     told: HashMap<ClientId, You>,
     /// Kết quả soi của Tiên tri. Mỗi ván chỉ có một Tiên tri nên không cần ghi của ai; giữ ở đây thay
     /// vì trên nhân vật để chết rồi được cứu vẫn còn nhớ.
@@ -224,6 +228,7 @@ fn spawn_avatar(
     configs: &mut Assets<ControlsConfig>,
     slot: u8,
     role: Role,
+    status: Status,
     human: Option<Human>,
     at: Vec2,
 ) {
@@ -231,7 +236,7 @@ fn spawn_avatar(
         Replicated,
         Avatar(slot),
         role,
-        Status::new(role),
+        status,
         Intent::default(),
         Attack::default(),
         Transform::from_xyz(at.x, 1.0, at.y),
@@ -246,7 +251,7 @@ fn spawn_avatar(
 fn hear_orders(
     mut orders: MessageReader<FromClient<Order>>,
     clock: Res<Clock>,
-    mut round: Single<&mut Round>,
+    round: Single<&Round>,
     mut table: ResMut<Table>,
     avatars: Query<(&Avatar, &Transform, Option<&Human>, &Role)>,
     mut news: MessageWriter<ToClients<News>>,
@@ -270,7 +275,7 @@ fn hear_orders(
                         format!("{} đã chết, hãy chọn người khác.", name(target))
                     }
                     Some(me) if voting => {
-                        round.votes[me as usize] = Some(target);
+                        table.votes[me as usize] = Some(target);
                         continue;
                     }
                     Some(_) if night => "Ban đêm không tố cáo được.".into(),
@@ -328,6 +333,7 @@ fn run_stage(
         table.phase = None;
         table.suspect = None;
         table.seen = default();
+        table.votes = default();
         for slot in 0..SLOTS {
             let human = slots
                 .iter()
@@ -335,7 +341,8 @@ fn run_stage(
                 .map(|seat| Human(table.seats[seat]));
             let role = roles.map_or(Role::Villager, |roles| roles[slot as usize]);
             let at = stroll_point(slot, 0);
-            spawn_avatar(&mut commands, &mut configs, slot, role, human, at);
+            let status = Status::new(role);
+            spawn_avatar(&mut commands, &mut configs, slot, role, status, human, at);
         }
     };
     let mut slots: Vec<u8> = (0..SLOTS).collect();
@@ -405,9 +412,10 @@ fn run_stage(
 
 fn change_phase(
     mut clock: ResMut<Clock>,
-    mut round: Single<&mut Round>,
+    round: Single<&Round>,
     mut table: ResMut<Table>,
-    mut avatars: Query<(&Avatar, &Role, &mut Status)>,
+    // Cả xác, để người được cứu sau đó vẫn có lượt của ngày mới.
+    mut bodies: Query<(&Role, &mut Status, Option<&Avatar>)>,
     blood: Query<Entity, With<Blood>>,
     mut doors: Query<&mut Door>,
     mut news: MessageWriter<ToClients<News>>,
@@ -429,7 +437,7 @@ fn change_phase(
     table.ready.clear();
     match phase {
         Phase::Day => {
-            for (_, role, mut status) in &mut avatars {
+            for (role, mut status, _) in &mut bodies {
                 // Mỗi loại bình của Phù thủy chỉ dùng được một lần cả ván.
                 status.skill_ready |= *role != Role::Witch;
                 status.tool_ready = true;
@@ -439,29 +447,29 @@ fn change_phase(
             for mark in &blood {
                 commands.entity(mark).despawn();
             }
-            round.votes = default();
+            table.votes = default();
             table.kills = 0;
             noises.write(Noise::Bell.everywhere());
             news.write(tell_all("Họp làng! Bấm số 1-8 để bỏ phiếu.".into()));
             // Bot có lúc đoán đúng, có lúc đổ oan; ngày sau tinh hơn ngày trước.
             let right = random() < 0.35 + 0.1 * clock.day().min(4) as f32;
             table.suspect = pick(
-                avatars
+                bodies
                     .iter()
-                    .filter(|(_, role, _)| (**role == Role::Wolf) == right)
-                    .map(|(avatar, ..)| avatar.0),
+                    .filter(|(role, ..)| (**role == Role::Wolf) == right)
+                    .filter_map(|(.., avatar)| avatar.map(|avatar| avatar.0)),
             );
         }
         Phase::Night => {
             noises.write(Noise::Howl.everywhere());
-            for (_, role, mut status) in &mut avatars {
+            for (role, mut status, _) in &mut bodies {
                 status.shield |= *role == Role::Knight;
                 status.tool_ready = true;
             }
         }
         Phase::Dawn => {
             noises.write(Noise::Rooster.everywhere());
-            for (_, _, mut status) in &mut avatars {
+            for (_, mut status, _) in &mut bodies {
                 status.shield = false;
                 // Về hình người mà còn nhỏ máu thì ai nhìn cũng biết là sói.
                 status.bloody = 0.0;
@@ -478,8 +486,8 @@ fn change_phase(
 
 fn bots_vote(
     clock: Res<Clock>,
-    mut round: Single<&mut Round>,
-    table: Res<Table>,
+    round: Single<&Round>,
+    mut table: ResMut<Table>,
     avatars: Query<(&Avatar, &Role, Option<&Bot>)>,
 ) {
     if round.stage != Stage::Playing || clock.phase() != Phase::Dusk || clock.elapsed() >= VOTE_TIME
@@ -490,44 +498,52 @@ fn bots_vote(
     let human_choice = avatars
         .iter()
         .filter(|(.., bot)| bot.is_none())
-        .filter_map(|(avatar, ..)| round.votes[avatar.0 as usize])
+        .filter_map(|(avatar, ..)| table.votes[avatar.0 as usize])
         .next();
     for (avatar, role, bot) in &avatars {
         let Some(bot) = bot else { continue };
         let me = avatar.0;
-        if round.votes[me as usize].is_some() || clock.elapsed() < bot.vote_at {
+        if table.votes[me as usize].is_some() || clock.elapsed() < bot.vote_at {
             continue;
         }
-        let packmate = |slot: u8| {
-            avatars
-                .iter()
-                .any(|(avatar, role, _)| avatar.0 == slot && *role == Role::Wolf)
+        // Người bị nghi có thể đã chết, và sói không bầu đồng bọn.
+        let allowed = |slot: &u8| {
+            *slot != me
+                && avatars.iter().any(|(avatar, other, _)| {
+                    avatar.0 == *slot && !(*role == Role::Wolf && *other == Role::Wolf)
+                })
         };
-        let allowed = |slot: &u8| *slot != me && !(*role == Role::Wolf && packmate(*slot));
         let choice = human_choice
             .filter(|_| random() < 0.6)
             .or(table.suspect.filter(|_| random() < 0.7))
             .filter(allowed)
             .or_else(|| pick(avatars.iter().map(|(avatar, ..)| avatar.0).filter(allowed)));
-        round.votes[me as usize] = choice;
+        table.votes[me as usize] = choice;
     }
+}
+
+fn tally(votes: &[Option<u8>]) -> [u8; SLOTS as usize] {
+    let mut counts = [0; SLOTS as usize];
+    for vote in votes.iter().flatten() {
+        counts[*vote as usize] += 1;
+    }
+    counts
 }
 
 /// Người nhiều phiếu nhất, nếu đủ phiếu và không hòa. Làng còn ít người thì chỉ cần quá nửa,
 /// nếu không hai người dân cuối cùng chẳng bao giờ truy nã được con sói còn lại.
 fn verdict(votes: &[Option<u8>], alive: usize) -> Option<u8> {
-    let mut counts = [0; SLOTS as usize];
-    for vote in votes.iter().flatten() {
-        counts[*vote as usize] += 1;
-    }
+    let counts = tally(votes);
     let most = *counts.iter().max()?;
     let mut leaders = (0..SLOTS).filter(|slot| counts[*slot as usize] == most);
     let first = leaders.next()?;
-    (most >= VOTES_NEEDED.min(alive / 2 + 1) && leaders.next().is_none()).then_some(first)
+    (usize::from(most) >= VOTES_NEEDED.min(alive / 2 + 1) && leaders.next().is_none())
+        .then_some(first)
 }
 
 fn judge(
     clock: Res<Clock>,
+    table: Res<Table>,
     mut round: Single<&mut Round>,
     mut decided: Local<Option<u32>>,
     mut avatars: Query<(&Avatar, &mut Status)>,
@@ -554,7 +570,7 @@ fn judge(
     }
     if hunting && clock.elapsed() >= VOTE_TIME && *decided != Some(clock.day()) {
         *decided = Some(clock.day());
-        round.wanted = verdict(&round.votes, avatars.iter().count());
+        round.wanted = verdict(&table.votes, avatars.iter().count());
         match round.wanted {
             Some(wanted) => {
                 for (avatar, mut status) in &mut avatars {
@@ -579,12 +595,15 @@ fn publish(
     clock: Res<Clock>,
     table: Res<Table>,
     doors: Query<&Door>,
+    humans: Query<&Human, With<Avatar>>,
     mut round: Single<&mut Round>,
 ) {
     let mut now = Round::clone(&round);
     now.clock = clock.0;
-    now.humans = table.seats.len() as u8;
-    now.ready = table.ready.len() as u8;
+    let ready = |human: &&Human| table.ready.contains(&human.0);
+    now.humans = humans.iter().count() as u8;
+    now.ready = humans.iter().filter(ready).count() as u8;
+    now.votes = tally(&table.votes);
     for door in &doors {
         now.doors[door.house] = door.health;
     }
@@ -638,6 +657,7 @@ fn inform(
                     last_shot,
                     bloody: status.bloody > 0.0,
                     seen: default(),
+                    vote: table.votes[avatar.0 as usize],
                 }
             },
         );
@@ -659,7 +679,7 @@ fn inform(
 
 fn revive(
     revive: On<Revive>,
-    corpses: Query<(&Corpse, &Role, &Pose, Option<&Human>)>,
+    corpses: Query<(&Corpse, &Role, &Status, &Pose, Option<&Human>)>,
     table: Res<Table>,
     mut round: Single<&mut Round>,
     mut configs: ResMut<Assets<ControlsConfig>>,
@@ -667,7 +687,7 @@ fn revive(
     mut noises: MessageWriter<ToClients<Sound>>,
     mut commands: Commands,
 ) {
-    let Ok((corpse, role, pose, human)) = corpses.get(revive.corpse) else {
+    let Ok((corpse, role, status, pose, human)) = corpses.get(revive.corpse) else {
         return;
     };
     let human = human
@@ -680,6 +700,7 @@ fn revive(
         &mut configs,
         corpse.0,
         *role,
+        *status,
         human,
         pose.at.xz(),
     );

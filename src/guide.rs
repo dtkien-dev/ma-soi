@@ -35,7 +35,7 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
             ("Sói thắng", "Khi số sói bằng hoặc hơn số người còn lại."),
             (
                 "Máu",
-                "Ai cũng có 5 tim và không tự hồi. Bị sói vồ trúng là chết ngay, trừ khi có khiên.",
+                "Ai cũng có 5 tim, mất rồi không tự hồi. Chỉ người bị truy nã được tăng lên 9 tim, thoát thì giữ tối đa 5. Bị sói vồ trúng là chết ngay, trừ khi có khiên.",
             ),
             (
                 "Đánh nhầm",
@@ -805,7 +805,7 @@ mod tests {
     fn advice_never_depends_on_other_peoples_secrets() {
         // Phiếu và vai đã lộ của người khác không được đổi lời nhắc, kẻo nhìn thẻ mà đoán ra gì đó.
         let mut loud = playing();
-        loud.votes = [Some(3); 8];
+        loud.votes = [3; 8];
         loud.roles[3] = Some(Role::Wolf);
         for role in ROLES {
             for at in PHASES {

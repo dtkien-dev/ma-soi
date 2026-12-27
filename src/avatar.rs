@@ -24,7 +24,7 @@ use crate::{
     blood::{Kind, Stain},
     combat::washed,
     net::{Mode, News, Server, authority},
-    round::SLOTS,
+    round::{Round, SLOTS},
     sound::{Noise, Sound},
 };
 
@@ -360,6 +360,7 @@ fn dress_marks(
     mut commands: Commands,
     mut marks: Query<(Entity, &Pose, Option<&mut Doll>), NewMark>,
     mut fallen: RemovedComponents<Avatar>,
+    joining: Query<(), Added<Round>>,
 ) {
     // Người vừa chết biến mất cùng lúc xác hiện ra; người mới vào phòng thì chỉ thấy xác.
     let just_died = fallen.read().count() > 0;
@@ -383,7 +384,13 @@ fn dress_marks(
             } else {
                 Kind::Trail
             };
-            (Stain::fresh(kind), Vec3::Y * (0.031 - pose.at.y))
+            // Thấy vết máu cùng lúc với cả ván tức là vừa vào phòng, máu đã có từ trước.
+            let stain = if joining.is_empty() {
+                Stain::fresh(kind)
+            } else {
+                Stain::dry(kind)
+            };
+            (stain, Vec3::Y * (0.031 - pose.at.y))
         };
         let place = Transform::from_translation(place);
         commands.entity(entity).with_child((stain, place));

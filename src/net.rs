@@ -28,7 +28,7 @@ use crate::{
 
 const PORT: u16 = 7777;
 /// Đổi khi giao thức thay đổi để bản cũ không vào nhầm phòng bản mới.
-const PROTOCOL_ID: u64 = 0x3A50_1002;
+const PROTOCOL_ID: u64 = 0x3A50_1003;
 
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub enum Mode {
@@ -95,6 +95,8 @@ pub struct You {
     pub bloody: bool,
     /// Tiên tri đã soi ra ai là sói (`true`), ai không. Chỉ Tiên tri mới nhận được.
     pub seen: [Option<bool>; SLOTS as usize],
+    /// Lá phiếu của chính mình.
+    pub vote: Option<u8>,
 }
 
 #[derive(Message, Serialize, Deserialize, Clone, Debug)]

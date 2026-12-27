@@ -70,7 +70,7 @@ pub enum Attack {
     Recovering(f32),
 }
 
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 pub struct Status {
     pub health: u8,
     /// Đỡ được một cú vồ.
@@ -82,7 +82,8 @@ pub struct Status {
     pub skill_ready: bool,
     pub tool_ready: bool,
     pub poison_ready: bool,
-    pub guarded: Option<Entity>,
+    /// Ghế được Bảo vệ che lần gần nhất.
+    pub guarded: Option<u8>,
 }
 
 impl Status {
@@ -243,6 +244,7 @@ fn aim(physics: &SpatialQuery, me: Entity, from: Vec3, yaw: f32, reach: f32) -> 
 
 fn attack(
     time: Res<Time>,
+    clock: Res<Clock>,
     round: Single<&Round>,
     table: Res<Table>,
     physics: SpatialQuery,
@@ -329,6 +331,10 @@ fn attack(
                     }
                     Attack::Recovering(HIT_RECOVERY)
                 }
+            }
+            // Trời sáng giữa cú vồ thì cú đó không tính.
+            Attack::Leaping { .. } if clock.phase() != Phase::Night => {
+                Attack::Recovering(HIT_RECOVERY)
             }
             Attack::Leaping { left, direction } => {
                 let hit = physics.cast_shape(
@@ -503,15 +509,15 @@ fn use_skills(
                     false
                 }
                 Role::Guard => {
-                    let (ward, ward_name) = match aimed(yaw, 8.0) {
-                        Some((hit, (target, ..))) => (hit, name(target.0)),
-                        None => (me, "chính mình"),
+                    let (ward, slot, ward_name) = match aimed(yaw, 8.0) {
+                        Some((hit, (target, ..))) => (hit, target.0, name(target.0)),
+                        None => (me, avatar.0, "chính mình"),
                     };
                     let last = statuses
                         .get(me)
                         .ok()
                         .and_then(|(status, ..)| status.guarded);
-                    if last == Some(ward) {
+                    if last == Some(slot) {
                         say(format!(
                             "Đêm trước đã bảo vệ {ward_name}, hãy chọn người khác."
                         ));
@@ -521,7 +527,7 @@ fn use_skills(
                             status.shield = true;
                         }
                         if let Ok((mut status, ..)) = statuses.get_mut(me) {
-                            status.guarded = Some(ward);
+                            status.guarded = Some(slot);
                         }
                         say(format!("Đã đặt khiên lên {ward_name}."));
                         true
@@ -783,12 +789,13 @@ fn on_hurt(
 
 fn on_die(
     die: On<Die>,
-    avatars: Query<(&Avatar, &Role, &Transform, Option<&Human>)>,
+    avatars: Query<(&Avatar, &Role, &Status, &Transform, Option<&Human>)>,
+    mut table: ResMut<Table>,
     mut round: Single<&mut Round>,
     mut news: MessageWriter<ToClients<News>>,
     mut commands: Commands,
 ) {
-    let Ok((avatar, role, body, human)) = avatars.get(die.victim) else {
+    let Ok((avatar, role, status, body, human)) = avatars.get(die.victim) else {
         return;
     };
     news.write(tell_all(format!(
@@ -797,10 +804,23 @@ fn on_die(
         role.name()
     )));
     round.roles[avatar.0 as usize] = Some(*role);
+    // Người chết không bỏ phiếu, và ai đã bầu người chết thì được chọn lại.
+    table.votes[avatar.0 as usize] = None;
+    for vote in &mut table.votes {
+        *vote = vote.filter(|target| *target != avatar.0);
+    }
     let mut corpse = commands.spawn((
         Replicated,
         Corpse(avatar.0),
         *role,
+        // Giữ lại những gì đã dùng, để được cứu sống không phải là được nạp lại.
+        Status {
+            health: MAX_HEALTH,
+            rally: 0.0,
+            slow: 0.0,
+            bloody: 0.0,
+            ..*status
+        },
         Pose {
             at: body.translation.with_y(0.15),
             yaw: body.rotation.to_euler(EulerRot::YXZ).0,

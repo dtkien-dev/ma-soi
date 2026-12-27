@@ -7,6 +7,7 @@ intel=x86_64-apple-darwin
 rustup target add "$arm" "$intel"
 cargo build --release --target "$arm"
 cargo build --release --target "$intel"
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
 app="dist/Ma Sói.app"
 # Dựng lại từ đầu để không sót file của bản cũ.
 if [ -d "$app" ]; then rm -r "$app"; fi
@@ -17,7 +18,7 @@ lipo -create "target/$arm/release/ma-soi" "target/$intel/release/ma-soi" \
 cp -R assets "$app/Contents/Resources/assets"
 cp icons/icon.icns "$app/Contents/Resources/icon.icns"
 ln -s ../Resources/assets "$app/Contents/MacOS/assets"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -27,7 +28,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>ma-soi</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>$version</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>LSApplicationCategoryType</key><string>public.app-category.action-games</string>
     <key>NSLocalNetworkUsageDescription</key><string>Để chơi cùng bạn bè trong cùng mạng.</string>

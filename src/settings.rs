@@ -438,14 +438,16 @@ fn apply_volume(
     }
 }
 
-/// Chữ và bảng được dựng cho cửa sổ 1280 x 720; cửa sổ lớn hơn thì phóng theo.
+/// Chữ và bảng được dựng cho cửa sổ 1280 x 720; cửa sổ lớn hơn thì phóng theo, thấp hơn thì
+/// thu nhỏ để không cắt mất nút cuối bảng.
 fn scale_ui(
     window: Single<&Window, (With<PrimaryWindow>, Changed<Window>)>,
     mut scale: ResMut<UiScale>,
 ) {
+    // Chặn dưới để cửa sổ thu về cao 0 không làm hỏng bố cục.
     let wanted = (window.height() / 720.0)
-        .min(window.width() / 1280.0)
-        .max(1.0);
+        .min((window.width() / 1280.0).max(1.0))
+        .max(0.5);
     if scale.0 != wanted {
         scale.0 = wanted;
     }
@@ -626,7 +628,7 @@ mod tests {
     }
 
     #[test]
-    fn text_grows_with_the_window_but_never_shrinks() {
+    fn interface_grows_with_the_window_and_shrinks_only_when_it_is_short() {
         let mut app = App::new();
         app.init_resource::<UiScale>().add_systems(Update, scale_ui);
         let window = app
@@ -637,7 +639,7 @@ mod tests {
             (1280.0, 720.0, 1.0),
             (1920.0, 1080.0, 1.5),
             (2560.0, 1440.0, 2.0),
-            (800.0, 600.0, 1.0),
+            (800.0, 600.0, 600.0 / 720.0),
             // Cửa sổ cao mà hẹp: bảng rộng nhất vẫn phải lọt.
             (1280.0, 1440.0, 1.0),
         ] {

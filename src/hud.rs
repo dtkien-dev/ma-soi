@@ -493,10 +493,15 @@ fn show_status(
     round: Option<Single<&Round>>,
     watching: Res<Watching>,
     auras: Query<(&Avatar, &Aura)>,
+    mut joined: Local<bool>,
     mut status: Single<&mut Text, With<Status>>,
 ) {
+    *joined |= round.is_some();
     let text = match (&*mode, client.get(), round) {
         (Mode::Join(ip), ClientState::Connecting, _) => format!("Đang kết nối tới {ip}…"),
+        (Mode::Join(ip), ClientState::Disconnected, _) if !*joined => format!(
+            "Không vào được phòng {ip}.\nHãy kiểm tra địa chỉ, và hai máy phải cùng phiên bản game.\nĐóng game rồi mở lại để thử lần nữa."
+        ),
         (Mode::Join(ip), ClientState::Disconnected, _) => {
             format!("Mất kết nối với {ip}. Hãy đóng game và vào lại.")
         }
@@ -584,7 +589,7 @@ fn hint(
     let phase = clock.phase();
     let night = phase == Phase::Night;
     if key == Key::Ready {
-        let can_skip = you.slot.is_some() || *mode == Mode::Solo;
+        let can_skip = you.slot.is_some() || round.humans == 0;
         return match round.stage {
             Stage::Over { .. } if !matches!(mode, Mode::Join(_)) => Some("chơi ván mới"),
             Stage::Playing if phase == Phase::Day && can_skip => Some("bỏ qua ngày"),
@@ -727,10 +732,8 @@ fn show_hints(
 
 /// Phiếu kín: màn hình chỉ cho thấy tổng số phiếu và phiếu của chính mình.
 fn my_vote(you: &You, round: &Round, clock: &Clock) -> Option<u8> {
-    let slot = you
-        .slot
-        .filter(|_| round.stage == Stage::Playing && clock.phase() == Phase::Dusk)?;
-    round.votes[slot as usize]
+    let playing = round.stage == Stage::Playing && clock.phase() == Phase::Dusk;
+    you.vote.filter(|_| playing)
 }
 
 fn row_color(slot: u8) -> Color {
@@ -775,11 +778,7 @@ fn show_rows(
         } else if round.wanted == Some(slot) {
             line += " · TRUY NÃ";
         } else if clock.phase() == Phase::Dusk {
-            let votes = round
-                .votes
-                .iter()
-                .filter(|vote| **vote == Some(slot))
-                .count();
+            let votes = round.votes[slot as usize];
             if votes > 0 {
                 line += &format!(" · {votes} phiếu");
             }
