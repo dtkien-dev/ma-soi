@@ -13,13 +13,13 @@ Bấm vào file đúng với máy của bạn. Không cần tài khoản GitHub,
 
 | Máy | Tải về | Dung lượng |
 |---|---|---|
-| macOS, chip Apple và Intel | [ma-soi-macos.zip](https://github.com/dtkien-dev/ma-soi/releases/download/v0.3.0/ma-soi-macos.zip) | 80 MB |
-| Windows 64-bit | [ma-soi-windows-x86_64.zip](https://github.com/dtkien-dev/ma-soi/releases/download/v0.3.0/ma-soi-windows-x86_64.zip) | 44 MB |
-| Linux 64-bit | [ma-soi-linux-x86_64.tar.gz](https://github.com/dtkien-dev/ma-soi/releases/download/v0.3.0/ma-soi-linux-x86_64.tar.gz) | 49 MB |
+| macOS, chip Apple và Intel | [ma-soi-macos.zip](https://github.com/dtkien-dev/ma-soi/releases/download/v0.4.0/ma-soi-macos.zip) | 80 MB |
+| Windows 64-bit | [ma-soi-windows-x86_64.zip](https://github.com/dtkien-dev/ma-soi/releases/download/v0.4.0/ma-soi-windows-x86_64.zip) | 44 MB |
+| Linux 64-bit | [ma-soi-linux-x86_64.tar.gz](https://github.com/dtkien-dev/ma-soi/releases/download/v0.4.0/ma-soi-linux-x86_64.tar.gz) | 49 MB |
 
-Đây là bản thử nghiệm: bản Mac mới chạy trên máy M4, bản Windows và Linux chưa ai chơi thử trên máy thật.
+Đây là bản thử nghiệm: bản Mac mới chạy trên máy M4, bản Windows mới mở thử trên một máy, bản Linux chưa ai chơi thử trên máy thật.
 Mọi bản đã đăng nằm ở [trang phát hành](https://github.com/dtkien-dev/ma-soi/releases). Muốn chơi cùng nhau thì ai cũng phải tải cùng một phiên bản.
-Bản 0.3.0 không chơi chung phòng với các bản trước.
+Bản 0.4.0 không chơi chung phòng với các bản trước.
 
 **macOS**
 
