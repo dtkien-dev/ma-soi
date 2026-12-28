@@ -46,6 +46,8 @@ const REINFORCED_DOOR: u8 = 5;
 /// Vệt máu dày trong vài giây đầu, đủ chỉ hướng sói chạy, rồi chỉ còn vài giọt thưa.
 const BLEED_TIME: f32 = 10.0;
 const BLEED_THIN: f32 = 7.0;
+/// Sói chưa rửa thì rơi một giọt ở những giây này của ban ngày.
+const DAY_DROPS: [f32; 3] = [10.0, 40.0, 70.0];
 /// Vết rửa cách tâm giếng chừng này (m).
 const WASH_SPOT: f32 = 2.0;
 const SPARED: &str = "Sói chưa được săn thì cũng chưa bị đánh. Chờ hết đếm ngược đã.";
@@ -87,6 +89,8 @@ pub struct Status {
     pub slow: f32,
     /// Còn chảy máu của nạn nhân, để lại dấu trên đường đi.
     pub bloody: f32,
+    /// Đã cắn mà chưa rửa ở giếng: ban ngày vẫn rơi máu, tới hoàng hôn mới hết.
+    pub stained: bool,
     pub skill_ready: bool,
     pub tool_ready: bool,
     pub poison_ready: bool,
@@ -102,6 +106,7 @@ impl Status {
             rally: 0.0,
             slow: 0.0,
             bloody: 0.0,
+            stained: false,
             skill_ready: true,
             tool_ready: true,
             poison_ready: true,
@@ -660,15 +665,16 @@ fn use_tools(
         }
         let at = body.translation;
         let is_wolf_now = forms.get(me).is_ok_and(|form| *form == Form::Wolf);
-        let (tool_ready, bloody) = statuses.get(me).map_or((false, false), |status| {
-            (status.tool_ready, status.bloody > 0.0)
-        });
+        let (tool_ready, stained) = statuses
+            .get(me)
+            .map_or((false, false), |status| (status.tool_ready, status.stained));
         let light = matches!(clock.phase(), Phase::Day | Phase::Dusk);
         let result = if *attack != Attack::Ready {
             Err(UNSTEADY)
-        } else if is_wolf_now && bloody && at_well(at.xz()) {
+        } else if is_wolf_now && stained && at_well(at.xz()) {
             if let Ok(mut status) = statuses.get_mut(me) {
                 status.bloody = 0.0;
+                status.stained = false;
             }
             // Tiếng nước phát từ giếng, và chỉ để lại máu: cả làng biết có sói rửa, không biết là ai.
             noises.write(Noise::Splash.at(Vec3::Y));
@@ -683,7 +689,7 @@ fn use_tools(
             ));
             // `Err` vì không tốn lượt đồ dùng.
             Err("Đã rửa sạch máu, nhưng còn một vết bên giếng.")
-        } else if is_wolf_now && bloody {
+        } else if is_wolf_now && stained {
             Err("Hãy tới sát giếng giữa làng để rửa máu.")
         } else if is_wolf_now {
             Err("Đang là sói thì không dùng được đồ nghề.")
@@ -752,11 +758,35 @@ pub fn washed(at: Vec3) -> bool {
 
 fn pass_time(
     time: Res<Time>,
+    clock: Res<Clock>,
+    round: Single<&Round>,
+    mut morning: Local<f32>,
     mut avatars: Query<(&mut Status, &Attack, &mut Aura, &Transform)>,
     mut commands: Commands,
 ) {
     let delta = time.delta_secs();
+    let now = if clock.phase() == Phase::Day && round.stage == Stage::Playing {
+        clock.elapsed()
+    } else {
+        0.0
+    };
+    let before = std::mem::replace(&mut *morning, now);
+    let day_drop = DAY_DROPS.iter().any(|at| before < *at && *at <= now);
+    let mut drip = |body: &Transform| {
+        commands.spawn((
+            Replicated,
+            Blood,
+            Pose {
+                at: body.translation.with_y(0.02),
+                // Vệt chỉ theo hướng thân, chính là hướng sói đang chạy.
+                yaw: body.rotation.to_euler(EulerRot::YXZ).0,
+            },
+        ));
+    };
     for (mut status, attack, mut aura, body) in &mut avatars {
+        if status.stained && day_drop {
+            drip(body);
+        }
         status.rally = (status.rally - delta).max(0.0);
         status.slow = (status.slow - delta).max(0.0);
         let glowing = status.rally > 0.0 || (*aura == Aura::Vision && *attack != Attack::Ready);
@@ -769,15 +799,7 @@ fn pass_time(
             let before = (status.bloody / gap).ceil();
             status.bloody -= delta;
             if (status.bloody / gap).ceil() < before {
-                commands.spawn((
-                    Replicated,
-                    Blood,
-                    Pose {
-                        at: body.translation.with_y(0.02),
-                        // Vệt chỉ theo hướng thân, chính là hướng sói đang chạy.
-                        yaw: body.rotation.to_euler(EulerRot::YXZ).0,
-                    },
-                ));
+                drip(body);
             }
         }
     }
@@ -851,6 +873,7 @@ fn on_bite(
     noises.write(Noise::Bite.at(at));
     if let Ok((mut wolf, ..)) = avatars.get_mut(bite.wolf) {
         wolf.bloody = BLEED_TIME;
+        wolf.stained = true;
     }
     table.kills += 1;
     commands.trigger(Hurt {
@@ -940,6 +963,7 @@ fn on_die(
             rally: 0.0,
             slow: 0.0,
             bloody: 0.0,
+            stained: false,
             ..*status
         },
         Pose {

@@ -537,10 +537,10 @@ fn show_status(
     let text = match (&*mode, client.get(), round) {
         (Mode::Join(ip), ClientState::Connecting, _) => format!("Đang kết nối tới {ip}…"),
         (Mode::Join(ip), ClientState::Disconnected, _) if !*joined => format!(
-            "Không vào được phòng {ip}.\nHãy kiểm tra địa chỉ, và hai máy phải cùng phiên bản game.\nĐóng game rồi mở lại để thử lần nữa."
+            "Không vào được phòng {ip}.\nHãy kiểm tra địa chỉ, và hai máy phải cùng phiên bản game.\nBấm Esc, chọn Về menu chính để thử lần nữa."
         ),
         (Mode::Join(ip), ClientState::Disconnected, _) => {
-            format!("Mất kết nối với {ip}. Hãy đóng game và vào lại.")
+            format!("Mất kết nối với {ip}. Bấm Esc, chọn Về menu chính để vào lại.")
         }
         (_, _, None) => "Đang tải…".into(),
         (_, _, Some(round)) => match (round.stage, you.slot) {
@@ -561,8 +561,13 @@ fn show_status(
                 "Bạn đã chết · Chuột trái: theo người còn sống".into()
             }
             (_, None) => format!(
-                "Bạn đã chết. Đang theo {} · Chuột trái: đổi người · Q: gõ cửa hồn ma",
-                name(watching.0)
+                "Bạn đã chết. Đang theo {} · Chuột trái: đổi người{}",
+                name(watching.0),
+                if clock.phase() == Phase::Night {
+                    " · Q: gõ cửa hồn ma"
+                } else {
+                    ""
+                }
             ),
             (_, Some(slot)) => {
                 let role = you.role.map_or("?", Role::name);
@@ -688,7 +693,7 @@ fn note(role: Role, you: &You, phase: Phase, beside_well: bool) -> &'static str 
     match role {
         _ if you.last_shot => "",
         Role::Wolf if !night => "đêm xuống mới hóa sói",
-        Role::Wolf if you.bloody && !beside_well => "đang nhỏ máu, có thể rửa ở giếng giữa làng",
+        Role::Wolf if you.bloody && !beside_well => "đang dính máu, có thể rửa ở giếng giữa làng",
         Role::Wolf => "",
         Role::Villager => "không có tuyệt chiêu, thắng nhờ bỏ phiếu",
         Role::Hunter => "khi gục được bắn một phát cuối",

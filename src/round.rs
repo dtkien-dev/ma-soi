@@ -41,6 +41,12 @@ const TIE_VOTES: usize = 2;
 /// Người bị truy nã được thêm máu để còn cơ hội chạy.
 const WANTED_HEALTH: u8 = 9;
 const OVER_TIME: f32 = 15.0;
+/// Tố cáo hoặc gõ cửa hồn ma xong thì phải chờ chừng này giây.
+const SPEAK_GAP: f32 = 5.0;
+/// Bot nghe theo lá phiếu của người thật với xác suất này.
+const FOLLOW_HUMAN: f32 = 0.25;
+/// Nhiều nhất từng này bot có vai đặc biệt.
+const BOT_SPECIALS: usize = 2;
 /// Đầu đêm hai người bất kỳ được thả cách nhau ít nhất chừng này (m).
 pub const ELBOW_ROOM: f32 = 7.0;
 
@@ -63,6 +69,8 @@ impl Role {
         Role::Witch,
         Role::Hunter,
     ];
+    /// Những vai mà `bots.rs` biết dùng.
+    const FOR_BOTS: [Role; 3] = [Role::Knight, Role::Seer, Role::Guard];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -134,6 +142,8 @@ pub struct Table {
     /// Người mà bot nghi ngờ hôm nay.
     pub suspect: Option<u8>,
     told: HashMap<ClientId, You>,
+    /// Lần cuối mỗi người lên tiếng cho cả làng nghe.
+    spoke: HashMap<ClientId, f32>,
     /// Kết quả soi của Tiên tri. Mỗi ván chỉ có một Tiên tri nên không cần ghi của ai; giữ ở đây thay
     /// vì trên nhân vật để chết rồi được cứu vẫn còn nhớ.
     pub seen: [Option<bool>; SLOTS as usize],
@@ -142,6 +152,16 @@ pub struct Table {
 impl Table {
     pub fn sated(&self) -> bool {
         self.kills >= KILLS_PER_NIGHT
+    }
+
+    /// Ghi nhận luôn nếu được, để không ai bấm liên tục làm trôi hết tin của cả làng.
+    fn may_speak(&mut self, client: ClientId, now: f32) -> bool {
+        let last = self.spoke.get(&client);
+        let ready = last.is_none_or(|last| (now - last).abs() > SPEAK_GAP);
+        if ready {
+            self.spoke.insert(client, now);
+        }
+        ready
     }
 }
 
@@ -210,7 +230,7 @@ fn shuffle<T>(items: &mut [T]) {
 }
 
 /// Một phần tử ngẫu nhiên.
-fn pick<T>(items: impl Iterator<Item = T>) -> Option<T> {
+pub fn pick<T>(items: impl Iterator<Item = T>) -> Option<T> {
     let mut items: Vec<T> = items.collect();
     shuffle(&mut items);
     items.into_iter().next()
@@ -253,7 +273,14 @@ fn deal(humans: &[u8], wish: Option<Role>) -> [Role; SLOTS as usize] {
     shuffle(&mut specials);
     for &human in humans {
         if roles[human as usize] == Role::Villager {
-            roles[human as usize] = wish.or(specials.pop()).unwrap_or(Role::Villager);
+            roles[human as usize] = wish.or_else(|| specials.pop()).unwrap_or(Role::Villager);
+        }
+    }
+    specials.retain(|role| Role::FOR_BOTS.contains(role) && !roles.contains(role));
+    specials.truncate(BOT_SPECIALS);
+    for slot in slots {
+        if roles[slot as usize] == Role::Villager && !humans.contains(&slot) {
+            roles[slot as usize] = specials.pop().unwrap_or(Role::Villager);
         }
     }
     roles
@@ -331,6 +358,9 @@ fn hear_orders(
                     }
                     Some(_) if night || clock.blackout() => "Ban đêm không tố cáo được.".into(),
                     Some(me) if me == target => "Không thể tự tố cáo mình.".into(),
+                    Some(_) if !table.may_speak(*client_id, clock.0) => {
+                        "Bạn vừa lên tiếng, chờ vài giây đã.".into()
+                    }
                     Some(me) => {
                         news.write(tell_all(format!(
                             "{}: \"Tôi nghi {} là sói!\"",
@@ -342,8 +372,16 @@ fn hear_orders(
                 };
                 news.write(tell(*client_id, refusal));
             }
-            (Order::Haunt(target), None) if !clock.blackout() => {
+            // Người chết đã thấy ai hóa sói, nên ban ngày mà gõ được thì chỉ điểm được sói.
+            (Order::Haunt(_), None) if !night && round.stage == Stage::Playing => {
+                news.write(tell(
+                    *client_id,
+                    "Hồn ma chỉ gõ cửa được vào ban đêm.".into(),
+                ));
+            }
+            (Order::Haunt(target), None) if night && !clock.blackout() => {
                 if let Some((_, body, ..)) = avatars.iter().find(|(avatar, ..)| avatar.0 == target)
+                    && table.may_speak(*client_id, clock.0)
                 {
                     noises.write(Noise::Ghost.at(body.translation));
                 }
@@ -526,6 +564,9 @@ fn change_phase(
             for mark in &blood {
                 commands.entity(mark).despawn();
             }
+            for (_, mut status, _) in &mut bodies {
+                status.stained = false;
+            }
             table.votes = default();
             table.closed = VOTE_TIME;
             table.kills = 0;
@@ -587,15 +628,19 @@ fn bots_vote(
         if table.votes[me as usize].is_some() || clock.elapsed() < bot.vote_at {
             continue;
         }
+        // Chỉ Tiên tri được dựa vào kết quả soi.
+        let seen = |slot: u8| table.seen[slot as usize].filter(|_| *role == Role::Seer);
         // Người bị nghi có thể đã chết, và sói không bầu đồng bọn.
         let allowed = |slot: &u8| {
             *slot != me
+                && seen(*slot) != Some(false)
                 && avatars.iter().any(|(avatar, other, _)| {
                     avatar.0 == *slot && !(*role == Role::Wolf && *other == Role::Wolf)
                 })
         };
-        let choice = human_choice
-            .filter(|_| random() < 0.6)
+        let choice = (0..SLOTS)
+            .find(|slot| seen(*slot) == Some(true) && allowed(slot))
+            .or(human_choice.filter(|_| random() < FOLLOW_HUMAN))
             .or(table.suspect.filter(|_| random() < 0.7))
             .filter(allowed)
             .or_else(|| pick(avatars.iter().map(|(avatar, ..)| avatar.0).filter(allowed)));
@@ -804,7 +849,7 @@ fn inform(
                     tool_ready: status.tool_ready,
                     poison_ready: status.poison_ready,
                     last_shot: last_shot.is_some_and(|shot| !shot.fired),
-                    bloody: status.bloody > 0.0,
+                    bloody: status.stained,
                     seen: default(),
                     vote: table.votes[avatar.0 as usize],
                 }
@@ -901,6 +946,7 @@ fn stand_up(
     table.seats.retain(|seat| *seat != client);
     table.ready.retain(|seat| *seat != client);
     table.told.remove(&client);
+    table.spoke.remove(&client);
     news.write(tell_all("Một người chơi đã rời phòng.".into()));
     for (entity, human, avatar) in &humans {
         if human.0 == client {
@@ -927,8 +973,17 @@ mod tests {
             for role in Role::SPECIAL {
                 assert!(roles.iter().filter(|dealt| **dealt == role).count() <= 1);
             }
-            for wish in [Role::Wolf, Role::Witch, Role::Villager] {
-                assert_eq!(deal(&[3], Some(wish))[3], wish);
+            for wish in [Role::Wolf, Role::Witch, Role::Seer, Role::Villager] {
+                let roles = deal(&[3], Some(wish));
+                assert_eq!(roles[3], wish);
+                let bots = (0..SLOTS as usize).filter(|slot| *slot != 3);
+                let special: Vec<_> = bots
+                    .map(|slot| roles[slot])
+                    .filter(|role| ![Role::Wolf, Role::Villager].contains(role))
+                    .collect();
+                assert_eq!(special.len(), BOT_SPECIALS);
+                assert!(special[0] != special[1] && !special.contains(&wish));
+                assert!(special.iter().all(|role| Role::FOR_BOTS.contains(role)));
             }
         }
     }

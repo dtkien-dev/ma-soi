@@ -27,7 +27,7 @@ use crate::{
     avatar::{Avatar, Blood, Corpse, Form, Pose},
     blood::Stain,
     bots::Bot,
-    clock::{Clock, Phase},
+    clock::{CYCLE, Clock, Phase},
     combat::{Attack, Bite, Die, Hurt, Intent, MAX_HEALTH, Status},
     houses::{Hinge, Model, Plain, Shown},
     hud::Veil,
@@ -118,7 +118,30 @@ impl Game {
         let mut game = Self::new(Mode::Solo);
         game.app.insert_resource(Wish(Some(role)));
         game.run(1.0);
+        game.plain_bots();
         game
+    }
+
+    /// Bot dân đều là Dân làng, để khiên của bot Kỵ sĩ không làm nhiễu test. Bot sói giữ nguyên.
+    fn plain_bots(&mut self) {
+        let world = self.app.world_mut();
+        let mut bots = world.query_filtered::<(&mut Role, &mut Status), With<Bot>>();
+        for (mut role, mut status) in bots.iter_mut(world) {
+            if *role != Role::Wolf {
+                *role = Role::Villager;
+                *status = Status::new(Role::Villager);
+            }
+        }
+    }
+
+    /// Một bot dân nhận vai này.
+    fn cast(&mut self, role: Role) -> Entity {
+        let me = self.me();
+        let bot = self.alive(innocent).into_iter().find(|bot| *bot != me);
+        let bot = bot.unwrap();
+        let status = Status::new(role);
+        self.world().entity_mut(bot).insert((role, status));
+        bot
     }
 
     fn run(&mut self, seconds: f32) {
@@ -1762,6 +1785,147 @@ fn a_wolf_can_run_to_the_well_and_wash_off_the_blood() {
     assert!(ways.iter().all(|way| way.x < -0.95), "{ways:?}");
     game.run(6.0);
     assert_eq!(game.blood().len(), drops.len(), "rửa rồi thì hết nhỏ máu");
+}
+
+#[test]
+fn only_an_unwashed_wolf_drips_by_day_and_dusk_ends_it() {
+    for washed in [false, true] {
+        let (mut game, me) = bloody_wolf(Vec2::new(0.0, 30.0));
+        if washed {
+            game.place(me, Vec2::new(2.0, 0.0));
+            game.run(0.1);
+            game.order(Order::Tool(0.0));
+        }
+        game.run(0.1);
+        assert_eq!(game.app.world().resource::<You>().bloody, !washed);
+        game.set_clock(DAWN + 5.0);
+        let night = game.blood().len();
+        game.set_clock(CYCLE + 5.0);
+        assert_eq!(game.blood().len(), night, "chưa tới giờ rơi giọt nào");
+        for drops in 1..=3 {
+            game.set_clock(CYCLE + 30.0 * drops as f32 - 20.5);
+            game.run(1.0);
+            let new = game.blood().len() - night;
+            assert_eq!(new, if washed { 0 } else { drops });
+        }
+        if !washed {
+            let at = game.at(me);
+            assert!(game.blood().iter().any(|drop| drop.distance(at) < 0.5));
+        }
+        game.set_clock(CYCLE + DUSK + 1.0);
+        assert!(game.blood().is_empty());
+        assert!(!game.app.world().resource::<You>().bloody);
+    }
+}
+
+#[test]
+fn ghosts_knock_only_at_night_and_nobody_can_flood_the_village() {
+    let mut game = Game::solo(Role::Villager);
+    game.freeze_bots();
+    let me = game.me();
+    let target = game.alive(wolf)[0];
+    let target = game.get::<Avatar>(target).0;
+    let accusations = |game: &mut Game| game.lines("Tôi nghi");
+    for _ in 0..5 {
+        game.order(Order::Vote(target));
+    }
+    assert_eq!(accusations(&mut game), 1);
+    assert!(game.sees("Bạn vừa lên tiếng"));
+    game.run(5.0);
+    game.order(Order::Vote(target));
+    assert_eq!(accusations(&mut game), 2);
+
+    game.die(me);
+    game.run(5.0);
+    let knocks = |game: &mut Game| {
+        let mut count = 0;
+        for _ in 0..10 {
+            game.world().write_message(Order::Haunt(target));
+            game.run(1.0 / 60.0);
+            let mut sounds = game.world().resource_mut::<Messages<Sound>>();
+            count += sounds
+                .drain()
+                .filter(|sound| sound.noise == Noise::Ghost)
+                .count();
+        }
+        count
+    };
+    assert_eq!(knocks(&mut game), 0, "ban ngày gõ là chỉ điểm sói");
+    assert!(game.sees("Hồn ma chỉ gõ cửa được vào ban đêm"));
+    assert!(!game.sees("Q: gõ cửa hồn ma"));
+    // Chờ cú gõ cuối được xử lý xong, kẻo nó tới nơi khi trời đã tối.
+    game.run(0.1);
+    game.set_clock(NIGHT + 1.0);
+    assert!(game.sees("Q: gõ cửa hồn ma"));
+    assert_eq!(knocks(&mut game), 1);
+    game.run(5.1);
+    assert_eq!(knocks(&mut game), 1);
+}
+
+#[test]
+fn bots_use_torches_doors_and_their_own_skills() {
+    // Về nhà thì gia cố cửa, kể cả sói.
+    let mut game = Game::solo(Role::Villager);
+    game.set_clock(DUSK + VOTE_TIME);
+    game.set_votes(default());
+    game.run(20.0);
+    let barred = (0..8).filter(|&house| game.door_health(house) == 5).count();
+    assert!(barred >= 2, "chỉ có {barred} cửa được gia cố");
+
+    // Sói tới gần thì ném đuốc.
+    let mut game = Game::solo(Role::Wolf);
+    let me = game.me();
+    let bot = game.cast(Role::Villager);
+    game.set_clock(NIGHT + 1.0);
+    let thrown = (0..100).any(|_| {
+        let at = game.at(bot);
+        if house_of(at).is_none() {
+            game.place(me, at + Vec2::new(3.0, 0.0));
+        }
+        game.run(0.1);
+        !game.get::<Status>(bot).tool_ready
+    });
+    assert!(thrown, "bot không ném đuốc");
+
+    // Kỵ sĩ hiệu triệu khi có sói ở gần và có người nghe thấy.
+    let mut game = Game::solo(Role::Wolf);
+    let me = game.me();
+    let knight = game.cast(Role::Knight);
+    game.set_clock(NIGHT + 1.0);
+    let spot = Vec2::new(8.0, 8.0);
+    for friend in game.alive(innocent) {
+        game.place(friend, spot);
+    }
+    game.place(me, spot + Vec2::new(4.0, 0.0));
+    game.run(0.2);
+    assert!(!game.get::<Status>(knight).skill_ready);
+
+    // Bảo vệ đặt được khiên, Tiên tri vào nhà rồi mới soi và bầu theo điều đã thấy.
+    let mut game = Game::solo(Role::Villager);
+    let guard = game.cast(Role::Guard);
+    game.set_clock(NIGHT + 1.0);
+    assert!(!game.get::<Status>(guard).skill_ready);
+    let mut game = Game::solo(Role::Villager);
+    let seer = game.cast(Role::Seer);
+    game.set_clock(NIGHT + 1.0);
+    game.place(seer, from_house(0, Vec2::ZERO));
+    game.run(0.2);
+    assert!(!game.get::<Status>(seer).skill_ready);
+    assert!(!game.sees("Bạn thấy"), "kết quả soi của bot là bí mật");
+    assert_eq!(
+        game.app.world().resource::<You>().seen,
+        [None; SLOTS as usize]
+    );
+    let beast = game.alive(wolf)[0];
+    let beast = game.get::<Avatar>(beast).0;
+    let mine = game.get::<Avatar>(seer).0;
+    let mut seen = [Some(false); SLOTS as usize];
+    seen[beast as usize] = Some(true);
+    game.world().resource_mut::<Table>().seen = seen;
+    game.set_clock(CYCLE + DUSK + 1.0);
+    game.set_votes(default());
+    game.set_clock(CYCLE + DUSK + VOTE_TIME - 1.0);
+    assert_eq!(game.votes()[mine as usize], Some(beast));
 }
 
 /// Chỗ đứng và hướng mặt của mọi người còn sống.

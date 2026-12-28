@@ -9,7 +9,7 @@ use crate::{
     clock::{Clock, Phase},
     combat::{Attack, Intent, Status, yaw_of},
     net::Server,
-    round::{Role, Round, SLOTS, Stage, Table, VOTE_TIME, random},
+    round::{Role, Round, SLOTS, Stage, Table, VOTE_TIME, pick, random},
     village::{Door, HOUSES, from_house, house_of, indoors, to_house},
 };
 
@@ -19,6 +19,10 @@ const WANDER_TIME: f32 = 6.0;
 const PLAZA: f32 = 14.0;
 /// Còn từng này giây trong đêm thì sói bot bỏ săn, chuồn về quảng trường.
 const RETREAT: f32 = 10.0;
+/// Sói tới gần chừng này thì bot ngoài trời ném đuốc hoặc hiệu triệu.
+const TOO_CLOSE: f32 = 6.0;
+/// Đủ gần để tiếng hiệu triệu tới tai.
+const EARSHOT: f32 = 12.0;
 // Hệ số nhân với tốc độ đi bộ.
 const STROLL: f32 = 0.5;
 const GO_HOME: f32 = 0.9;
@@ -368,6 +372,53 @@ fn think(
             }
             (Goal::Open(stroll_point(slot, bot.stroll)), STROLL)
         };
+
+        // Chưa dùng được thì `combat.rs` tự bỏ qua, không tốn lượt.
+        if meeting && status.tool_ready && round.wanted.is_none() {
+            // Sói cũng gia cố, nếu không ai đứng nhìn cửa cũng nhận ra nó.
+            if let Goal::House(house, _) = goal
+                && from_house(house, Vec2::new(0.0, -2.4)).distance(position) < 3.0
+            {
+                intent.tool = Some(0.0);
+            }
+        } else if phase == Phase::Night && !is_wolf && clock.head_start().is_none() {
+            let shelter = house_of(position).filter(|&house| safe(house));
+            let threat = nearest(others.iter().filter(|other| other.wolf_form), position)
+                .filter(|wolf| shelter.is_none() && wolf.at.distance(position) < TOO_CLOSE);
+            // Đêm mà còn hình người thì chắc chắn là dân.
+            let friends = || {
+                let human = |other: &&Other| other.entity != me && !other.wolf_form;
+                others.iter().filter(human)
+            };
+            if let Some(wolf) = threat
+                && status.tool_ready
+                && bot.hesitate <= 0.0
+            {
+                bot.hesitate = 0.35 + 0.5 * random();
+                intent.tool = Some(yaw_of(wolf.at - position) + (random() - 0.5) * 0.4);
+            }
+            match role {
+                _ if !status.skill_ready => {}
+                Role::Knight if threat.is_some() => {
+                    let near = |friend: &&Other| friend.at.distance(position) < EARSHOT;
+                    if friends().filter(near).count() >= 2 {
+                        intent.skill = Some(0.0);
+                    }
+                }
+                // Không có ai trước mặt thì tự che mình.
+                Role::Guard => {
+                    let ward = nearest(friends(), position);
+                    intent.skill = Some(ward.map_or(0.0, |ward| yaw_of(ward.at - position)));
+                }
+                // Soi xong phải đứng yên nên chờ vào nhà đã.
+                Role::Seer if shelter.is_some() => {
+                    let unknown =
+                        |slot: &u8| *slot != avatar.0 && table.seen[*slot as usize].is_none();
+                    intent.look = pick(others.iter().map(|other| other.slot).filter(unknown));
+                }
+                _ => {}
+            }
+        }
 
         let path = next_step(position, goal) - position;
         intent.direction = if path.length() > 0.3 {

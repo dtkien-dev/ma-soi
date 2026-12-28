@@ -3,6 +3,7 @@
 use std::{
     fmt::Debug,
     fs,
+    num::NonZeroU8,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -157,6 +158,11 @@ pub enum Open {
     Guide(usize),
 }
 
+/// Mã thoát báo cho `main` mở lại game ở menu.
+// shortcut: về menu bằng cách mở lại cả game nên mất vài giây; muốn nhanh hơn thì phải tự dọn từng
+// trạng thái của ván và kết nối.
+pub const BACK_TO_MENU: AppExit = AppExit::Error(NonZeroU8::MAX);
+
 #[derive(Component)]
 pub struct Panel;
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -170,6 +176,7 @@ enum Item {
     Blood,
     HowTo,
     Close,
+    Leave,
 }
 /// Camera và tấm hình phóng to thế giới ở mức Nhẹ.
 #[derive(Component)]
@@ -254,7 +261,7 @@ fn show_panel(
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 justify_content: JustifyContent::Center,
-                row_gap: px(10),
+                row_gap: px(6),
                 ..default()
             },
             BackgroundColor(Color::srgba(0.02, 0.02, 0.06, 0.6)),
@@ -272,6 +279,7 @@ fn show_panel(
                 Item::Blood,
                 Item::HowTo,
                 Item::Close,
+                Item::Leave,
             ] {
                 panel
                     .spawn((item, button()))
@@ -284,6 +292,14 @@ fn show_panel(
 }
 
 fn choose(world: &mut World, item: Item) {
+    if item == Item::Leave {
+        world.write_message(if *world.resource::<Mode>() == Mode::Menu {
+            AppExit::Success
+        } else {
+            BACK_TO_MENU
+        });
+        return;
+    }
     let leave_for = match item {
         Item::Close => Some(Open::Nothing),
         Item::HowTo => Some(Open::Guide(0)),
@@ -302,7 +318,7 @@ fn choose(world: &mut World, item: Item) {
         Item::Fullscreen => next(&SCREENS, &mut settings.fullscreen),
         Item::Guide => next(&GUIDES, &mut settings.guide),
         Item::Blood => next(&BLOOD, &mut settings.less_blood),
-        Item::HowTo | Item::Close => {}
+        Item::HowTo | Item::Close | Item::Leave => {}
     }
     if let Some(file) = world.get_resource::<SettingsFile>()
         && let Err(error) = world.resource::<Settings>().save(&file.0)
@@ -313,6 +329,7 @@ fn choose(world: &mut World, item: Item) {
 
 fn label_panel(
     settings: Res<Settings>,
+    mode: Res<Mode>,
     items: Query<(&Item, &Children)>,
     mut texts: Query<&mut Text>,
 ) {
@@ -339,6 +356,12 @@ fn label_panel(
             Item::Blood => "Máu: Đầy đủ".into(),
             Item::HowTo => "Xem cách chơi".into(),
             Item::Close => "Đóng (Esc)".into(),
+            Item::Leave => match *mode {
+                Mode::Menu => "Thoát game",
+                Mode::Host => "Về menu chính (đóng phòng)",
+                Mode::Solo | Mode::Join(_) => "Về menu chính",
+            }
+            .into(),
         };
         for &child in children {
             if let Ok(mut text) = texts.get_mut(child) {
@@ -566,6 +589,22 @@ mod tests {
         };
         assert_eq!(*world.resource::<Settings>(), expected);
         assert_eq!(Settings::load(&temp.file()), expected);
+    }
+
+    #[test]
+    fn leaving_quits_from_the_menu_and_restarts_from_a_round() {
+        for (mode, expected) in [
+            (Mode::Menu, AppExit::Success),
+            (Mode::Solo, BACK_TO_MENU),
+            (Mode::Host, BACK_TO_MENU),
+        ] {
+            let mut world = World::new();
+            world.insert_resource(mode);
+            world.init_resource::<Messages<AppExit>>();
+            choose(&mut world, Item::Leave);
+            let mut exits = world.resource_mut::<Messages<AppExit>>();
+            assert_eq!(exits.drain().collect::<Vec<_>>(), [expected]);
+        }
     }
 
     #[test]

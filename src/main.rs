@@ -1,12 +1,14 @@
 // Không mở cửa sổ dòng lệnh kèm theo trên Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::process::Command;
+
 use avian3d::prelude::*;
 use bevy::{ecs::system::NonSendMarker, prelude::*, window::PrimaryWindow, winit::WINIT_WINDOWS};
 use bevy_replicon::prelude::*;
 use bevy_replicon_renet::RepliconRenetPlugins;
 
-use settings::{Settings, SettingsFile};
+use settings::{BACK_TO_MENU, Settings, SettingsFile};
 
 mod avatar;
 mod blood;
@@ -52,8 +54,13 @@ fn main() {
         RepliconRenetPlugins,
         game,
     ))
-    .add_systems(Update, window_icon)
-    .run();
+    .add_systems(Update, window_icon);
+    // `run` trả về thì cửa sổ và cổng mạng đã đóng, mở bản mới không vướng bản cũ.
+    if app.run() == BACK_TO_MENU
+        && let Err(error) = std::env::current_exe().and_then(|game| Command::new(game).spawn())
+    {
+        eprintln!("Không mở lại được game: {error}");
+    }
 }
 
 /// Chỉ có tác dụng trên Windows và Linux X11; macOS lấy icon từ .app.

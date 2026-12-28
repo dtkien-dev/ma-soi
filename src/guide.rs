@@ -43,7 +43,7 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
             ),
             (
                 "Khi chết",
-                "Vai của bạn lộ ra cho cả làng. Bạn thành hồn ma: theo dõi người sống và gõ cửa hù họ.",
+                "Vai của bạn lộ ra cho cả làng. Bạn thành hồn ma: theo dõi người sống, và ban đêm thì gõ cửa hù họ.",
             ),
         ],
     ),
@@ -52,7 +52,7 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
         &[
             (
                 "Ban ngày",
-                "90 giây. Lần theo vệt máu, gia cố cửa, tố cáo kẻ đáng ngờ. Mọi người cùng bấm Enter thì qua luôn.",
+                "90 giây. Để ý giọt máu mới rơi, gia cố cửa, tố cáo kẻ đáng ngờ. Mọi người cùng bấm Enter thì qua luôn.",
             ),
             (
                 "Họp làng",
@@ -113,7 +113,7 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
             ),
             (
                 "Lưu ý",
-                "Vai đặc biệt chỉ chia cho người thật, mỗi vai nhiều nhất một người. Bot chỉ là dân làng hoặc ma sói.",
+                "Mỗi vai đặc biệt nhiều nhất một người. Người thật được chia trước, rồi tối đa hai bot có thể là Kỵ sĩ, Tiên tri hoặc Bảo vệ.",
             ),
         ],
     ),
@@ -151,11 +151,11 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
         &[
             (
                 "Vệt máu",
-                "Cắn xong, sói nhỏ máu trên đường chạy, đuôi vệt chỉ hướng nó chạy. Dấu vết còn tới hoàng hôn.",
+                "Cắn xong, sói nhỏ máu trên đường chạy. Nếu không rửa, ban ngày nó còn rơi ba giọt nữa ngay chỗ đang đứng. Dấu vết còn tới hoàng hôn.",
             ),
             (
                 "Cạnh giếng",
-                "Sói có thể rửa máu ở giếng. Tiếng nước trong đêm, hay vết đỏ cạnh giếng, là dấu nó để lại.",
+                "Sói rửa máu ở giếng trong đêm thì ban ngày hết rơi máu. Nhưng tiếng nước trong đêm, hay vết đỏ cạnh giếng, là dấu nó để lại.",
             ),
             (
                 "Hình người",
@@ -175,7 +175,7 @@ const PAGES: [(&str, &[(&str, &str)]); 5] = [
             ),
             (
                 "Lá phiếu",
-                "Hãy bầu sớm: bot hay bỏ phiếu theo người thật. Tố cáo chỉ là lời nói, không tính thành phiếu.",
+                "Hãy bầu sớm: đôi khi bot bỏ phiếu theo người thật. Tố cáo chỉ là lời nói, không tính thành phiếu.",
             ),
         ],
     ),
@@ -247,13 +247,13 @@ fn tip(role: Option<Role>, phase: Phase) -> &'static str {
             "Sói vồ vào khiên của bạn sẽ choáng 2 giây. Đó là lúc hiệu triệu mọi người đánh nó."
         }
         (Some(Role::Knight), Phase::Dawn) => {
-            "Khiên tan rồi, đêm sau mới có lại. Nếu thấy vệt máu, hãy lần theo trước khi hoàng hôn xóa mất."
+            "Khiên tan rồi, đêm sau mới có lại. Ban ngày mà thấy giọt máu mới, hãy nhìn xem ai vừa ở đó."
         }
         (Some(Role::Seer), Phase::Day) => {
             "Hãy dẫn dắt làng bằng điều bạn đã thấy, nhưng đừng vội nhận mình là Tiên tri kẻo sói tìm tới."
         }
         (Some(Role::Seer), Phase::Dusk) => {
-            "Nếu đã biết ai là sói, hãy bầu kẻ đó thật sớm: bot hay bỏ phiếu theo người thật."
+            "Nếu đã biết ai là sói, hãy bầu kẻ đó thật sớm: đôi khi bot bỏ phiếu theo bạn."
         }
         (Some(Role::Seer), Phase::Night) => {
             "Chọn kẻ đáng ngờ nhất mà soi, xa mấy cũng được. Vào chỗ kín trước: soi xong bạn đứng yên 3 giây."
@@ -295,10 +295,10 @@ fn tip(role: Option<Role>, phase: Phase) -> &'static str {
             "Nếu bị cắn, bạn không đi được nữa nhưng còn 6 giây để bắn. Con sói vẫn đang ở rất gần."
         }
         (Some(Role::Hunter), Phase::Dawn) => {
-            "Xem đêm qua có ai chết không và vệt máu dẫn về đâu, rồi chọn kẻ bạn sẽ nhắm tới."
+            "Xem đêm qua có ai chết không và máu mới rơi cạnh ai, rồi chọn kẻ bạn sẽ nhắm tới."
         }
         (Some(Role::Villager), Phase::Day) => {
-            "Nếu đêm qua có người chết, hãy theo vệt máu xem sói chạy về đâu. Hoàng hôn xuống là mất dấu."
+            "Sói chưa rửa máu thì ban ngày vẫn rơi vài giọt. Thấy giọt mới ở đâu, hãy nhìn xem ai vừa ở đó."
         }
         (Some(Role::Villager), Phase::Dusk) => {
             "Bầu cho kẻ bạn ngờ nhất. Hai người ngang phiếu nhất là hòa, khi đó Trưởng làng chọn một người."
@@ -307,13 +307,13 @@ fn tip(role: Option<Role>, phase: Phase) -> &'static str {
             "Chạy vào nhà rồi lùi xa cửa. Vào rồi thì tới sáng mới ra được, trừ khi sói phá vỡ cửa."
         }
         (Some(Role::Villager), Phase::Dawn) => {
-            "Ai cũng vừa bị đổi chỗ, nên đứng gần vệt máu chưa phải là sói. Hãy xem vệt máu dẫn về đâu."
+            "Ai cũng vừa bị đổi chỗ, nên vệt máu cũ không chỉ ra ai. Giọt rơi trong ban ngày mới đáng ngờ."
         }
         (None, Phase::Day) => {
             "Bạn là hồn ma của làng. Cứ theo dõi người sống và đoán xem ai là kẻ giấu mặt."
         }
         (None, Phase::Dusk) => {
-            "Hồn ma không bỏ phiếu được, nhưng tiếng gõ của bạn vẫn vang lên cạnh người bạn đang theo."
+            "Hồn ma không bỏ phiếu được. Đêm xuống bạn mới gõ cửa được cạnh người bạn đang theo."
         }
         (None, Phase::Night) => {
             "Giờ bạn thấy rõ bầy sói đi săn. Hãy theo một con và gõ cửa hồn ma để báo động cho người sống."
@@ -382,10 +382,16 @@ fn advice(you: &You, round: &Round, clock: &Clock) -> Option<(&'static str, &'st
     let text = match (role, phase) {
         // Ngày đầu chưa có manh mối nào, thẻ mở màn đã nói đủ.
         (_, Phase::Day) if clock.day() == 1 => return None,
+        (Role::Wolf, Phase::Day) if you.bloody => {
+            return Some((
+                "Chưa rửa máu",
+                "Thỉnh thoảng bạn lại rơi một giọt ngay chỗ đứng. Hãy đi lại luôn và tránh xa những cặp mắt tò mò.",
+            ));
+        }
         (Role::Wolf, Phase::Night) if you.bloody => {
             return Some((
                 "Vệt máu",
-                "Máu nhỏ sau lưng đang chỉ đường tới bạn. Rửa ở giếng thì sạch, nhưng có tiếng nước và để lại một vết đỏ.",
+                "Máu nhỏ sau lưng đang chỉ đường tới bạn. Không rửa ở giếng thì ban ngày vẫn rơi máu; rửa thì có tiếng nước.",
             ));
         }
         (Role::Wolf, Phase::Night) if clock.remaining() <= AFTER_FEAST => {
@@ -757,7 +763,7 @@ mod tests {
 
     #[test]
     fn advice_follows_what_just_happened() {
-        let [_, dusk, night, dawn] = PHASES;
+        let [day, dusk, night, dawn] = PHASES;
         let hunting = dusk + VOTE_TIME;
         let hunt = |slot| Round {
             wanted: Some(slot),
@@ -786,6 +792,7 @@ mod tests {
             ..you(Role::Wolf)
         };
         assert_eq!(read(&bloody, &playing(), dawn - 15.0).0, "Vệt máu");
+        assert_eq!(read(&bloody, &playing(), day).0, "Chưa rửa máu");
         assert_eq!(
             read(&you(Role::Wolf), &playing(), dawn - 15.0).0,
             "Sắp sáng"

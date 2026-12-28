@@ -4,7 +4,8 @@ Game hành động góc nhìn thứ 3 theo luật Ma Sói, viết bằng Rust v�
 
 **16+** · Có máu và yếu tố kinh dị (tự đánh giá, không phải nhãn chính thức).
 
-Một ván có 8 nhân vật, trong đó 2 là sói. Chỗ thiếu người do bot đóng, bot cũng có thể là sói.
+Một ván có 8 nhân vật, trong đó 2 là sói. Chỗ thiếu người do bot đóng, bot cũng có thể là sói. Tối đa hai bot
+có thể là Kỵ sĩ, Tiên tri hoặc Bảo vệ.
 
 ## Tải game
 
@@ -59,7 +60,7 @@ pha; bấm H để tắt hoặc bật.
 
 | Pha | Thời lượng | Diễn ra |
 |---|---|---|
-| Ngày | 90 giây | Quan sát, gia cố cửa, lần theo vết máu, tố cáo. Mọi người bấm Enter để bỏ qua |
+| Ngày | 90 giây | Quan sát, gia cố cửa, để ý giọt máu mới, tố cáo. Mọi người bấm Enter để bỏ qua |
 | Hoàng hôn | 90 giây | 30 giây bỏ phiếu (hòa thì Trưởng làng có thêm tối đa 10 giây để chọn), 35 giây truy nã người nhiều phiếu nhất, rồi còn 15 đến 25 giây chuẩn bị cho đêm |
 | Đêm | 128 giây | Màn đen 3 giây: ai cũng bị đưa tới một chỗ ngẫu nhiên ngoài trời, sói hóa hình. Rồi sói bị giữ chân 5 giây cho dân chạy vào nhà, sau đó mới đi săn. Cả bầy chỉ cắn chết được một người mỗi đêm, cắn xong thì trời sáng sau 20 giây |
 | Bình minh | 15 giây | Màn đen 3 giây: ai cũng bị đổi chỗ lần nữa, sói về hình người. Cửa được sửa |
@@ -74,11 +75,13 @@ pha; bấm H để tắt hoặc bật.
 - Phiếu kín: ai cũng thấy tổng số phiếu của từng người, nhưng chỉ thấy lá phiếu của chính mình.
 - Sói vừa cắn xong thì nhỏ máu: 3 giây đầu thành vệt dày, đuôi vệt chỉ hướng nó chạy, rồi thưa dần
   và hết sau 10 giây. Sói bấm E cạnh giếng giữa làng để rửa thì hết nhỏ máu ngay, nhưng ở gần sẽ nghe
-  tiếng nước và còn lại một vết máu bên giếng.
+  tiếng nước và còn lại một vết máu bên giếng. Không rửa thì ban ngày nó còn rơi ba giọt ngay chỗ
+  đang đứng, tới hoàng hôn mới hết.
 - Trong 5 giây đếm ngược đầu đêm, sói chưa đi săn và cũng không bị thương.
 - Ban đêm dân vào nhà lúc nào cũng được, nhưng đã vào thì tới sáng mới ra được, trừ khi cửa bị phá vỡ.
   Cửa đóng cũng chặn đòn đánh, đuốc và chiêu phải nhắm của dân; Tiên tri soi bằng phím số thì không bị chặn.
-- Người chết theo dõi người còn sống và gây tiếng động được.
+- Người chết theo dõi được người còn sống; ban đêm thì gây tiếng động được, nhưng ban ngày thì không.
+- Tố cáo hay gây tiếng động xong phải chờ 5 giây mới làm tiếp được.
 
 ## Vai
 
@@ -102,7 +105,8 @@ H tắt hoặc bật lời hướng dẫn và nhắc phím. Chơi một mình th
 
 ## Cài đặt
 
-Mở bằng nút "Cài đặt" ở menu, hoặc bấm Esc khi chuột đã thả. Bấm vào một mục để đổi, có hiệu lực
+Mở bằng nút "Cài đặt" ở menu, hoặc bấm Esc khi chuột đã thả. Nút cuối bảng để về menu chính, hoặc thoát
+game nếu đang ở menu. Bấm vào một mục để đổi, có hiệu lực
 ngay. Trong lúc mở bảng, nhân vật đứng yên nhưng ván chơi vẫn chạy.
 
 | Mục | Lựa chọn |
