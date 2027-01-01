@@ -70,6 +70,17 @@ Relay này miễn phí, [chỉ dành cho thử nghiệm và chơi cho vui](https
 có giới hạn tốc độ và không cam kết luôn chạy. Khi nó ngừng hoặc bỏ hỗ trợ bản iroh cũ thì mã phòng không dùng được,
 còn chơi trong LAN vẫn bình thường.
 
+### Trò chuyện
+
+Khi chơi cùng bạn bè, bấm C để gõ, Enter để gửi, Esc để thôi. Mỗi tin tối đa 120 ký tự.
+
+| Lúc | Ai nói được với ai |
+|---|---|
+| Phòng chờ, hết ván | Tất cả |
+| Ngày, hoàng hôn, bình minh | Người sống nói, cả phòng đọc được |
+| Đêm | Chỉ bầy sói nói với nhau |
+| Đã chết | Chỉ nói với người chết, vẫn đọc được chuyện của làng nhưng không đọc được của bầy sói |
+
 ## Một ngày trong làng
 
 | Pha | Thời lượng | Diễn ra |
@@ -115,7 +126,7 @@ Bấm chuột để xoay camera, Esc thả chuột, Esc lần nữa mở hoặc 
 Q tuyệt chiêu của vai, R bình độc (chỉ Phù thủy), 1-8 bỏ phiếu hoặc tố cáo (Tiên tri ban đêm: soi; Trưởng làng khi hòa phiếu: chọn người bị truy nã), Enter bỏ qua ngày.
 E là đồ dùng vai nào cũng có: gia cố cửa (ngày) hoặc ném đuốc làm chậm sói (đêm).
 Góc dưới màn hình chỉ hiện những phím dùng được ngay lúc đó.
-K sao chép mã phòng (chủ phòng).
+C trò chuyện, K sao chép mã phòng (chủ phòng).
 H tắt hoặc bật lời hướng dẫn và nhắc phím. Chơi một mình thì giữ T để tua thời gian.
 
 ## Cài đặt
@@ -155,7 +166,7 @@ cho Linux và Windows (trong Git Bash). Mỗi lần push lên `master`, `.github
 
 ## Mã nguồn
 
-Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `tunnel.rs` là đường hầm mã phòng,
+Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `tunnel.rs` là đường hầm mã phòng, `chat.rs` là trò chuyện,
 `round.rs` là luật
 ván chơi, `combat.rs` là đòn đánh và tuyệt chiêu, `bots.rs` là bot, `village.rs` là bản đồ và cửa,
 `houses.rs` là hình nhà cửa và đồ vật, `nature.rs` là hình cây cỏ, `clock.rs` là giờ giấc và bầu trời,

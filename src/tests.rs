@@ -16,8 +16,10 @@ use bevy::{
         keyboard::{Key, KeyboardInput, NativeKey},
         mouse::MouseButtonInput,
     },
+    input_focus::InputFocus,
     prelude::*,
     state::app::StatesPlugin,
+    text::EditableText,
     time::TimeUpdateStrategy,
     window::{CursorGrabMode, CursorOptions},
 };
@@ -27,6 +29,7 @@ use crate::{
     avatar::{Avatar, Blood, Corpse, Form, Pose},
     blood::Stain,
     bots::Bot,
+    chat::{Chat, Crowd, Say},
     clock::{CYCLE, Clock, Phase},
     combat::{Attack, Bite, Die, Hurt, Intent, MAX_HEALTH, Status},
     houses::{Hinge, Model, Plain, Shown},
@@ -3806,4 +3809,135 @@ fn corpses_fall_once_and_already_lie_down_for_latecomers() {
     );
     let lying = corpse_clip_time(&mut late);
     assert!(lying > 2.4, "người vào sau thấy xác chết lại: {lying}");
+}
+
+/// Những tin trò chuyện vừa tới máy này.
+fn chats(game: &mut Game) -> Vec<(Crowd, String)> {
+    let mut messages = game.world().resource_mut::<Messages<Chat>>();
+    messages
+        .drain()
+        .map(|chat| (chat.crowd, chat.text))
+        .collect()
+}
+
+/// Cả hai người cùng nói, rồi ai đọc được gì: (chủ phòng, khách).
+fn talk(network: &mut Network) -> [Vec<(Crowd, String)>; 2] {
+    // Chờ hết giới hạn tốc độ gửi của lần trước.
+    network.run(1.6);
+    for (game, text) in [(&mut network.host, "chủ"), (&mut network.client, "khách")] {
+        chats(game);
+        game.world().write_message(Say(text.into()));
+    }
+    let mut heard = [vec![], vec![]];
+    for _ in 0..6 {
+        network.run(1.0 / 60.0);
+        heard[0].extend(chats(&mut network.host));
+        heard[1].extend(chats(&mut network.client));
+    }
+    heard
+}
+
+#[test]
+fn chat_reaches_only_the_machines_allowed_to_read_it() {
+    let said = |crowd, text: &str| (crowd, text.to_string());
+    let mut network = two_villagers();
+    let (host, guest) = (network.host.me(), network.guest());
+    let both = || vec![said(Crowd::Village, "chủ"), said(Crowd::Village, "khách")];
+    assert_eq!(talk(&mut network), [both(), both()], "ban ngày");
+
+    network.host.set_clock(NIGHT);
+    assert_eq!(talk(&mut network), [vec![], vec![]], "dân nói ban đêm");
+    assert!(network.client.sees("Ban đêm phải im lặng"));
+
+    network.host.world().entity_mut(guest).insert(Role::Wolf);
+    let pack = vec![said(Crowd::Pack, "khách")];
+    assert_eq!(
+        talk(&mut network),
+        [vec![], pack],
+        "sói nói, dân không nghe"
+    );
+    network
+        .host
+        .world()
+        .entity_mut(guest)
+        .insert(Role::Villager);
+
+    network.host.set_clock(1.0);
+    network.host.die(host);
+    let [dead, living] = talk(&mut network);
+    assert_eq!(living, [said(Crowd::Village, "khách")]);
+    assert_eq!(
+        dead,
+        [said(Crowd::Dead, "chủ"), said(Crowd::Village, "khách")]
+    );
+
+    network.host.die(guest);
+    let ghosts = vec![said(Crowd::Dead, "chủ"), said(Crowd::Dead, "khách")];
+    assert_eq!(talk(&mut network), [ghosts.clone(), ghosts]);
+}
+
+#[test]
+fn chat_floods_are_stopped_and_only_the_sender_is_told() {
+    let mut network = two_villagers();
+    for i in 0..10 {
+        network
+            .client
+            .world()
+            .write_message(Say(format!("tin {i}")));
+    }
+    chats(&mut network.host);
+    let mut heard = vec![];
+    for _ in 0..6 {
+        network.run(1.0 / 60.0);
+        heard.extend(chats(&mut network.host));
+    }
+    assert_eq!(heard.len(), 3);
+    assert!(network.client.sees("nhắn nhanh quá") && !network.host.sees("nhắn nhanh quá"));
+}
+
+#[test]
+fn typing_never_plays_the_game() {
+    let mut network = two_villagers();
+    network.host.set_clock(DUSK + 1.0);
+    let me = network.host.me();
+    let host = &mut network.host;
+    host.place(me, Vec2::new(6.0, 6.0));
+    host.key(KeyCode::KeyW, ButtonState::Pressed);
+    host.run(0.2);
+    host.tap(KeyCode::KeyC);
+    let typing = |game: &Game| game.app.world().resource::<InputFocus>().get().is_some();
+    assert!(typing(host) && host.reads("Nói với cả làng"));
+    host.run(0.5);
+    let before = host.at(me);
+    let guide = host.app.world().resource::<Settings>().guide;
+    for key in [KeyCode::KeyW, KeyCode::KeyH, KeyCode::KeyE, KeyCode::Digit3] {
+        host.key(key, ButtonState::Pressed);
+        host.run(0.1);
+    }
+    assert!(host.at(me).distance(before) < 0.1, "đang gõ mà vẫn đi");
+    assert_eq!(host.app.world().resource::<Settings>().guide, guide);
+    assert_eq!(host.votes(), [None; SLOTS as usize]);
+    assert!(host.get::<Status>(me).tool_ready);
+
+    let mut inputs = host.app.world_mut().query::<&mut EditableText>();
+    let mut input = inputs.single_mut(host.app.world_mut()).unwrap();
+    input.editor_mut().set_text("Đỏ là sói, tin tôi đi");
+    host.tap(KeyCode::Enter);
+    network.run(0.2);
+    assert!(!typing(&network.host));
+    for game in [&mut network.host, &mut network.client] {
+        assert!(game.reads(": Đỏ là sói, tin tôi đi"));
+    }
+
+    // Esc chỉ bỏ chữ đang gõ: không thả chuột, không mở Cài đặt.
+    network.host.tap(KeyCode::KeyC);
+    network.host.tap(KeyCode::Escape);
+    assert!(!typing(&network.host) && network.host.open() == Open::Nothing);
+    let window = network.host.window;
+    let cursor = network.host.app.world().get::<CursorOptions>(window);
+    assert_eq!(cursor.unwrap().grab_mode, CursorGrabMode::Locked);
+
+    let mut solo = Game::solo(Role::Villager);
+    solo.tap(KeyCode::KeyC);
+    assert!(!typing(&solo) && !solo.reads("trò chuyện"));
 }

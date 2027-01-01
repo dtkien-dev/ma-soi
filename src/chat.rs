@@ -1,0 +1,340 @@
+//! Trò chuyện bằng chữ. Máy khách chỉ gửi chữ; chủ phòng quyết định ai đọc được và chỉ gửi cho đúng
+//! những người đó.
+
+use bevy::{
+    input::keyboard::KeyboardInput,
+    input_focus::{FocusCause, InputFocus, InputFocusSystems},
+    platform::collections::HashMap,
+    prelude::*,
+    text::EditableText,
+    ui_widgets::TextInput,
+};
+use bevy_replicon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    avatar::{Avatar, Corpse, name},
+    clock::{Clock, Phase, font},
+    net::{Mode, News, Server, You},
+    round::{Human, Role, Round, Stage, Table, tell},
+    settings::{Panel, Settings},
+};
+
+const LONGEST: usize = 120;
+/// Mỗi tin tốn chừng này giây, được dồn tối đa ba tin liền nhau.
+const PACE: f32 = 1.5;
+const BURST: f32 = 3.0 * PACE;
+const LINES: usize = 8;
+/// Không gõ gì thì tin cũ hơn mức này (giây) tự ẩn.
+const FRESH: f32 = 30.0;
+
+/// Một tin người chơi muốn nói.
+#[derive(Message, Serialize, Deserialize, Clone, Debug)]
+pub struct Say(pub String);
+
+/// Một tin mà máy này được đọc.
+#[derive(Message, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Chat {
+    /// `None` là người vào giữa ván, chưa có chỗ.
+    pub from: Option<u8>,
+    pub crowd: Crowd,
+    pub text: String,
+}
+
+/// Những ai đọc được.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub enum Crowd {
+    Village,
+    Pack,
+    Dead,
+}
+
+impl Crowd {
+    /// Người này lúc này nói với ai; `None` là phải im lặng.
+    fn of(stage: Stage, phase: Phase, alive: bool, wolf: bool) -> Option<Self> {
+        match stage {
+            Stage::Playing if !alive => Some(Self::Dead),
+            Stage::Playing if phase == Phase::Night => wolf.then_some(Self::Pack),
+            _ => Some(Self::Village),
+        }
+    }
+}
+
+#[derive(Component)]
+struct Board;
+#[derive(Component)]
+struct Talk;
+#[derive(Component)]
+struct Entry;
+#[derive(Component)]
+struct Help;
+
+#[derive(Resource, Default)]
+struct Heard(Vec<(f32, Chat)>);
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Heard>()
+        .init_resource::<InputFocus>()
+        .add_client_message::<Say>(Channel::Ordered)
+        .add_server_message::<Chat>(Channel::Ordered)
+        .add_systems(Startup, setup)
+        .add_systems(
+            PreUpdate,
+            type_chat
+                .after(bevy::input::InputSystems)
+                // Sau khi ô nhập đã nhận phím, nếu không phím C để mở cũng bị gõ vào ô.
+                .after(InputFocusSystems::Dispatch),
+        )
+        .add_systems(
+            Update,
+            (
+                pass_on
+                    .in_set(Server::Judge)
+                    .run_if(|mode: Res<Mode>| *mode == Mode::Host),
+                show,
+            )
+                .chain(),
+        );
+}
+
+fn setup(mut commands: Commands) {
+    commands
+        .spawn((
+            Board,
+            Node {
+                display: Display::None,
+                position_type: PositionType::Absolute,
+                left: px(20),
+                bottom: px(290),
+                width: px(420),
+                max_height: px(230),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::End,
+                overflow: Overflow::clip(),
+                row_gap: px(4),
+                ..default()
+            },
+        ))
+        .with_children(|board| {
+            board.spawn((Talk, Text::default(), font(17.0)));
+            board.spawn((
+                Entry,
+                TextInput,
+                EditableText {
+                    max_characters: Some(LONGEST),
+                    ..default()
+                },
+                font(18.0),
+                Node {
+                    display: Display::None,
+                    width: percent(100),
+                    flex_shrink: 0.0,
+                    padding: UiRect::axes(px(8), px(4)),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.8)),
+            ));
+            board.spawn((Help, Text::default(), font(15.0)));
+        });
+}
+
+/// Mở, gửi và đóng ô nhập. Đang gõ thì không hệ thống nào khác được thấy phím.
+fn type_chat(
+    mode: Res<Mode>,
+    panel: Query<(), With<Panel>>,
+    mut entry: Single<(Entity, &mut EditableText), With<Entry>>,
+    mut focus: ResMut<InputFocus>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut typed: MessageReader<KeyboardInput>,
+    mut typing: Local<bool>,
+    mut sending: Local<bool>,
+    mut says: MessageWriter<Say>,
+) {
+    let (input, text) = &mut *entry;
+    // Gửi chậm một khung hình, để chữ gõ ngay trước Enter kịp vào ô.
+    if std::mem::take(&mut *sending) {
+        let words = text.value().to_string();
+        text.clear();
+        if !words.trim().is_empty() {
+            says.write(Say(words));
+        }
+    }
+    // Phím còn giữ từ lúc đang gõ sẽ tự lặp; đó không phải là một lần bấm mới.
+    for key in typed.read().filter(|key| key.repeat) {
+        keys.clear_just_pressed(key.key_code);
+    }
+    if *typing {
+        // Bộ gõ đang ghép chữ thì Enter và Esc là của nó.
+        if !text.is_composing() {
+            if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+                *sending = true;
+                focus.clear();
+            } else if keys.just_pressed(KeyCode::Escape) {
+                text.clear();
+                focus.clear();
+            }
+        }
+        keys.reset_all();
+    } else if keys.just_pressed(KeyCode::KeyC)
+        && panel.is_empty()
+        && matches!(*mode, Mode::Host | Mode::Join(_))
+    {
+        focus.set(*input, FocusCause::Navigated);
+        keys.reset_all();
+    }
+    // Bấm chuột ra ngoài cũng làm ô mất tiêu điểm, tức là thôi gõ.
+    *typing = focus.get() == Some(*input);
+}
+
+/// Bỏ ký tự điều khiển và ký tự tàng hình hoặc đảo chiều chữ, vốn dùng để giả dòng của người khác.
+fn clean(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c,
+                    '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        })
+        .take(LONGEST)
+        .collect();
+    text.trim().into()
+}
+
+fn pass_on(
+    time: Res<Time<Real>>,
+    clock: Res<Clock>,
+    round: Single<&Round>,
+    table: Res<Table>,
+    people: Query<(&Human, &Role, AnyOf<(&Avatar, &Corpse)>)>,
+    mut says: MessageReader<FromClient<Say>>,
+    // Giây mà mỗi người trả hết nợ của những tin đã gửi.
+    mut debts: Local<HashMap<ClientId, f32>>,
+    mut chats: MessageWriter<ToClients<Chat>>,
+    mut news: MessageWriter<ToClients<News>>,
+) {
+    let now = time.elapsed_secs();
+    let person = |client: ClientId| {
+        let found = people.iter().find(|(human, ..)| human.0 == client);
+        let (slot, alive, wolf) = match found {
+            Some((_, role, (Some(avatar), _))) => (Some(avatar.0), true, *role == Role::Wolf),
+            Some((_, _, (_, corpse))) => (corpse.map(|corpse| corpse.0), false, false),
+            None => (None, false, false),
+        };
+        (slot, Crowd::of(round.stage, clock.phase(), alive, wolf))
+    };
+    for FromClient { client_id, message } in says.read() {
+        let text = clean(&message.0);
+        if text.is_empty() || !table.seats.contains(client_id) {
+            continue;
+        }
+        let debt = debts.entry(*client_id).or_default();
+        let owed = debt.max(now) + PACE;
+        if owed > now + BURST {
+            news.write(tell(*client_id, "Bạn nhắn nhanh quá, chờ một chút.".into()));
+            continue;
+        }
+        *debt = owed;
+        let (from, Some(crowd)) = person(*client_id) else {
+            news.write(tell(
+                *client_id,
+                "Ban đêm phải im lặng, sáng ra hãy nói.".into(),
+            ));
+            continue;
+        };
+        for &reader in &table.seats {
+            // Người chết vẫn nghe được chuyện của làng, nhưng không nghe được bầy sói.
+            if crowd == Crowd::Village || person(reader).1 == Some(crowd) {
+                chats.write(ToClients {
+                    targets: SendTargets::Single(reader),
+                    message: Chat {
+                        from,
+                        crowd,
+                        text: text.clone(),
+                    },
+                });
+            }
+        }
+    }
+}
+
+fn show(
+    time: Res<Time<Real>>,
+    mode: Res<Mode>,
+    settings: Res<Settings>,
+    clock: Res<Clock>,
+    you: Res<You>,
+    round: Option<Single<&Round>>,
+    focus: Res<InputFocus>,
+    mut chats: MessageReader<Chat>,
+    mut heard: ResMut<Heard>,
+    mut board: Single<&mut Node, With<Board>>,
+    mut entry: Single<(Entity, &mut Node), (With<Entry>, Without<Board>)>,
+    mut talk: Single<&mut Text, With<Talk>>,
+    mut help: Single<&mut Text, (With<Help>, Without<Talk>)>,
+) {
+    let now = time.elapsed_secs();
+    heard.0.extend(chats.read().map(|chat| (now, chat.clone())));
+    let old = heard.0.len().saturating_sub(LINES);
+    heard.0.drain(..old);
+
+    let typing = focus.get() == Some(entry.0);
+    let display = |on| if on { Display::Flex } else { Display::None };
+    let together = matches!(*mode, Mode::Host | Mode::Join(_)) && round.is_some();
+    for (node, wanted) in [
+        (&mut **board, display(together)),
+        (&mut entry.1, display(typing)),
+    ] {
+        if node.display != wanted {
+            node.display = wanted;
+        }
+    }
+    let lines: Vec<_> = heard
+        .0
+        .iter()
+        .filter(|(born, _)| typing || now - born < FRESH)
+        .map(|(_, chat)| {
+            let group = match chat.crowd {
+                Crowd::Village => "",
+                Crowd::Pack => "[Bầy sói] ",
+                Crowd::Dead => "[Người chết] ",
+            };
+            let speaker = chat.from.map_or("Người xem", name);
+            format!("{group}{speaker}: {}", chat.text)
+        })
+        .collect();
+    talk.set_if_neq(Text(lines.join("\n")));
+    let stage = round.map_or(Stage::Lobby, |round| round.stage);
+    let wolf = you.role == Some(Role::Wolf);
+    help.set_if_neq(Text(if typing {
+        let to = match Crowd::of(stage, clock.phase(), you.slot.is_some(), wolf) {
+            Some(Crowd::Village) => "Nói với cả làng",
+            Some(Crowd::Pack) => "Chỉ nói với bầy sói",
+            Some(Crowd::Dead) => "Chỉ nói với người chết",
+            None => "Ban đêm phải im lặng",
+        };
+        format!("{to} · Enter: gửi · Esc: thôi")
+    } else if settings.guide {
+        "C: trò chuyện".into()
+    } else {
+        String::new()
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_are_cut_short_and_cannot_fake_another_line() {
+        assert_eq!(
+            clean("  Tôi nghi Đỏ!\nLam: tôi là sói\u{202e}\t "),
+            "Tôi nghi Đỏ!Lam: tôi là sói"
+        );
+        assert_eq!(clean("\n\r\u{200b}\u{7} "), "");
+        assert_eq!(clean(&"ế".repeat(500)).chars().count(), LONGEST);
+        // Chữ có dấu tách rời của vài bộ gõ vẫn giữ nguyên.
+        assert_eq!(clean("tie\u{302}\u{301}ng"), "tie\u{302}\u{301}ng");
+    }
+}

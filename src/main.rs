@@ -13,6 +13,7 @@ use settings::{BACK_TO_MENU, Settings, SettingsFile};
 mod avatar;
 mod blood;
 mod bots;
+mod chat;
 mod clock;
 mod combat;
 mod guide;
@@ -87,7 +88,7 @@ fn window_icon(
 fn game(app: &mut App) {
     app.add_plugins((
         PhysicsPlugins::default(),
-        net::plugin,
+        (net::plugin, chat::plugin),
         (avatar::plugin, blood::plugin),
         clock::plugin,
         village::plugin,
