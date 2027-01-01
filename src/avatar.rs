@@ -32,7 +32,7 @@ use crate::{
 pub const WALK_SPEED: f32 = 5.0;
 const POUNCE_DISTANCE: f32 = 4.5;
 const POUNCE_SPEED: f32 = 16.0;
-const NOWHERE: Vec3 = Vec3::new(0.0, -1000.0, 0.0);
+pub const NOWHERE: Vec3 = Vec3::new(0.0, -1000.0, 0.0);
 /// Ghế của `Shade`.
 const NOBODY: u8 = SLOTS;
 

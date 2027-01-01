@@ -2937,7 +2937,7 @@ fn the_camera_stays_with_the_fallen_for_two_seconds() {
         game.world().trigger(Die { victim: me });
         let left = (0..240).find(|_| {
             game.run(1.0 / 60.0);
-            camera(game) != before
+            camera(game).distance(before) > 1.0
         });
         (
             slot,
@@ -3550,6 +3550,10 @@ fn a_spectator_sees_nobody_by_name_at_night() {
     let (named, shades) = known(&mut network.client);
     assert!(named.is_empty(), "{named:?}");
     assert_eq!(shades.len(), SLOTS as usize);
+    // Chưa thấy ai thì camera nhìn toàn cảnh làng, không chui theo họ xuống đất.
+    let world = network.client.world();
+    let mut cameras = world.query_filtered::<&Transform, With<OrbitCamera>>();
+    assert!(cameras.single(world).unwrap().translation.y > 0.0);
     let wolf = network.host.alive(wolf)[0];
     network.host.world().get_mut::<Status>(wolf).unwrap().bloody = 1.0;
     network.run(1.5);
@@ -3558,6 +3562,25 @@ fn a_spectator_sees_nobody_by_name_at_night() {
     network.host.set_clock(DAWN + 5.0);
     network.run(0.3);
     assert_eq!(known(&mut network.client).0.len(), SLOTS as usize);
+
+    // Người đang theo bị giấu thì camera ở lại chỗ đó, nhưng vẫn xoay được.
+    let camera = |network: &mut Network| {
+        network.run(1.0);
+        let world = network.client.world();
+        let mut cameras = world.query_filtered::<&Transform, With<OrbitCamera>>();
+        *cameras.single(world).unwrap()
+    };
+    camera(&mut network);
+    network.host.set_clock(NIGHT);
+    let hidden = camera(&mut network);
+    assert!(known(&mut network.client).0.is_empty());
+    assert_eq!(camera(&mut network), hidden);
+    let world = network.client.world();
+    let mut orbits = world.query::<&mut OrbitCamera>();
+    orbits.single_mut(world).unwrap().yaw += 1.0;
+    let turned = camera(&mut network);
+    assert!(turned.forward().angle_between(*hidden.forward()) > 0.5);
+    assert!(turned.translation.distance(hidden.translation) < 11.0);
 }
 
 #[test]
@@ -4330,12 +4353,21 @@ fn words_meant_for_the_pack_or_the_dead_never_reach_the_village() {
     let world = network.client.world();
     let mut entries = world.query::<&mut EditableText>();
     let mut entry = entries.single_mut(world).unwrap();
-    entry.queue_edit(bevy::text::TextEdit::Insert("cắn Đỏ".into()));
+    // Test không có bộ dàn chữ để nhận phím gõ.
+    *entry = EditableText::new("cắn Đỏ");
     network.run(0.1);
-    chats(&mut network.host);
+    // Bấm lỡ hai lần cũng không được gửi.
     network.client.tap(KeyCode::Enter);
+    network.client.tap(KeyCode::Enter);
+    network.run(0.3);
+    assert!(!network.host.sees("cắn Đỏ"));
+    // Chữ vẫn còn: mở lại thì thấy ai sẽ đọc, muốn gửi thì gửi.
+    network.client.tap(KeyCode::KeyC);
     network.run(0.1);
-    assert!(chats(&mut network.host).is_empty());
+    assert!(network.client.reads("Nói với cả làng"));
+    network.client.tap(KeyCode::Enter);
+    network.run(0.3);
+    assert!(network.host.sees("cắn Đỏ"));
 }
 
 #[test]

@@ -85,9 +85,13 @@ struct Entry;
 #[derive(Component)]
 struct Help;
 
-/// Những ai sẽ đọc tin đang gõ, như dòng nhắc dưới ô nhập đang hứa.
 #[derive(Resource, Default)]
-struct Audience(Option<Crowd>);
+struct Audience {
+    /// Những ai sẽ đọc tin đang gõ, như dòng nhắc dưới ô nhập đang hứa.
+    promised: Option<Crowd>,
+    /// Những ai sẽ đọc nếu gửi ngay bây giờ.
+    now: Option<Crowd>,
+}
 
 #[derive(Resource, Default)]
 struct Heard(Vec<(f32, Chat)>);
@@ -183,6 +187,7 @@ fn type_chat(
     mut typing: Local<bool>,
     mut sending: Local<Option<Crowd>>,
     mut says: MessageWriter<Say>,
+    mut news: MessageWriter<News>,
 ) {
     let (input, text) = &mut *entry;
     // Gửi chậm một khung hình, để chữ gõ ngay trước Enter kịp vào ô.
@@ -201,7 +206,14 @@ fn type_chat(
         // Bộ gõ đang ghép chữ thì Enter và Esc là của nó.
         if !text.is_composing() {
             if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
-                *sending = Some(audience.0.unwrap_or(Crowd::Village));
+                // Lệch thì giữ chữ và đóng ô, để bấm Enter thêm lần nữa không lỡ gửi cho nhóm khác.
+                if audience.promised == audience.now && audience.now.is_some() {
+                    *sending = audience.now;
+                } else if !text.value().to_string().trim().is_empty() {
+                    news.write(News(
+                        "Tin chưa gửi. Bấm C để lấy lại chữ và xem giờ ai đọc được.".into(),
+                    ));
+                }
                 focus.clear();
             } else if keys.just_pressed(KeyCode::Escape) {
                 text.clear();
@@ -373,10 +385,15 @@ fn show(
     let wolf = you.role == Some(Role::Wolf);
     let now = Crowd::of(stage, clock.phase(), you.slot.is_some(), wolf);
     // Đã mở ô để nói riêng thì giữ nguyên, kể cả khi trời sáng giữa chừng.
-    let private = audience.0.filter(|to| typing && *to != Crowd::Village);
-    audience.0 = private.or(now);
+    let private = audience
+        .promised
+        .filter(|to| typing && *to != Crowd::Village);
+    *audience = Audience {
+        promised: private.or(now),
+        now,
+    };
     help.set_if_neq(Text(if typing {
-        let to = match audience.0 {
+        let to = match audience.promised {
             Some(Crowd::Village) => "Nói với cả làng",
             Some(Crowd::Pack) => "Chỉ nói với bầy sói",
             Some(Crowd::Dead) => "Chỉ nói với người chết",
