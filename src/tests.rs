@@ -3067,6 +3067,7 @@ fn the_fist_lands_with_the_hit_and_a_pounce_never_outlasts_the_recovery() {
     game.app.insert_resource(Wish(Some(Role::Wolf)));
     game.wait_for_models();
     game.run(1.0);
+    game.plain_bots();
     game.freeze_bots();
     game.set_clock(NIGHT);
     let me = game.me();
