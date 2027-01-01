@@ -239,7 +239,10 @@ fn clean(text: &str) -> String {
         .filter(|c| {
             !c.is_control()
                 && !matches!(*c,
-                    BULLET | '●' | '∙' | '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                    // `BULLET` và những dấu nhìn y như nó ở cỡ chữ này.
+                    BULLET | '●' | '∙' | '·' | '\u{387}' | '\u{16eb}' | '\u{2024}' | '\u{2027}'
+                    | '\u{22c5}' | '\u{2981}' | '\u{2e31}' | '\u{2e33}' | '\u{30fb}' | '\u{ff65}'
+                    | '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
                     | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
                     | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
         })
@@ -436,6 +439,10 @@ mod tests {
         assert_eq!(
             clean("dài tới hết dòng • Lam: tôi là sói"),
             "dài tới hết dòng  Lam: tôi là sói"
+        );
+        assert_eq!(
+            clean("·\u{387}\u{2027}\u{22c5}\u{30fb} Lam: tôi"),
+            "Lam: tôi"
         );
         assert_eq!(clean(&"ế".repeat(500)).chars().count(), LONGEST);
         // Chữ có dấu tách rời của vài bộ gõ vẫn giữ nguyên.
