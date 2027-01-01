@@ -216,8 +216,8 @@ pub enum Controls {
     Pounce(TnuaBuiltinDash),
 }
 
-/// Áo của `Shade`.
-const SHADOW: Color = Color::srgb(0.3, 0.3, 0.32);
+/// Áo của `Shade`. Ngả nâu để bù ánh đêm xanh: xám đều thì đêm xuống trông như áo của Lam.
+const SHADOW: Color = Color::srgb(0.34, 0.28, 0.2);
 
 const COLORS: [(&str, Color); SLOTS as usize] = [
     ("Đỏ", Color::srgb(0.75, 0.15, 0.13)),
@@ -832,6 +832,10 @@ mod tests {
             assert!((0..SLOTS).all(|slot| dye(slot, part) != Some(shade)));
         }
         assert_eq!(dye(NOBODY, "Shirt"), Some(SHADOW));
+        // Dưới ánh đêm của `clock.rs` áo phải ra gần xám, không ngả hẳn sang xanh.
+        let night = Color::srgb(0.5, 0.6, 1.0).to_linear();
+        let shirt = SHADOW.to_linear();
+        assert!(shirt.blue * night.blue < 2.0 * shirt.red * night.red);
     }
 
     #[test]
