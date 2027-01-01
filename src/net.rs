@@ -31,7 +31,7 @@ use crate::{
 
 const PORT: u16 = 7777;
 /// Đổi khi giao thức thay đổi để bản cũ không vào nhầm phòng bản mới.
-pub const PROTOCOL_ID: u64 = 0x3A50_1005;
+pub const PROTOCOL_ID: u64 = 0x3A50_1006;
 
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub enum Mode {
