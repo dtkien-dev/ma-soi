@@ -2,17 +2,21 @@
 
 use std::net::Ipv4Addr;
 
-use bevy::{input::keyboard::KeyboardInput, picking::hover::Hovered, prelude::*};
+use bevy::{
+    clipboard::Clipboard, input::keyboard::KeyboardInput, picking::hover::Hovered, prelude::*,
+};
 use bevy_replicon::prelude::*;
+use bevy_replicon_renet::netcode::{NetcodeClientTransport, NetcodeDisconnectReason};
 
 use crate::{
     avatar::{Aura, Avatar, color, name, report_missing},
     clock::{BLACKOUT, Clock, Phase, font, title},
     guide::{FADED, RED, WOOD, ink, paper},
-    net::{Mode, News, You, connect, lan_address},
+    net::{Mode, News, Room, You, connect, lan_address},
     player::Watching,
     round::{CHOICE_END, Role, Round, SLOTS, Stage, VOTE_TIME, Wish},
     settings::{Open, Settings, panel_closed},
+    tunnel::{FULL, Tunnel},
     village::at_well,
 };
 
@@ -107,9 +111,29 @@ struct Board;
 #[derive(Component)]
 struct Row(u8);
 
-/// Địa chỉ đang gõ dở.
+/// Mã phòng hoặc địa chỉ đang gõ dở.
 #[derive(Resource, Default)]
 struct Address(String);
+
+impl Address {
+    fn add(&mut self, text: &str) {
+        let allowed = text
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '.');
+        self.0.extend(allowed);
+        // Đủ cho một mã phòng.
+        self.0.truncate(64);
+    }
+
+    fn paste(&mut self, clipboard: Option<&mut Clipboard>) {
+        let copied = clipboard.and_then(|clipboard| clipboard.fetch_text().poll_result());
+        if let Some(Ok(text)) = copied {
+            self.0.clear();
+            self.add(&text);
+        }
+    }
+}
+
 #[derive(Resource, Default)]
 struct Lines(Vec<(f32, String)>);
 #[derive(Resource)]
@@ -157,6 +181,10 @@ pub fn plugin(app: &mut App) {
             Update,
             (show_veil, show_status, show_hints, show_rows, show_banner)
                 .run_if(|mode: Res<Mode>| *mode != Mode::Menu),
+        )
+        .add_systems(
+            Update,
+            copy_code.run_if(|mode: Res<Mode>| *mode == Mode::Host),
         )
         .add_systems(Update, (show_news, light_buttons))
         // Bóng đổ để chữ đọc được trên cả trời sáng lẫn tường tối.
@@ -511,13 +539,24 @@ fn choose(world: &mut World, item: Item) {
             return;
         }
         Item::Join => {
-            let typed = world.resource::<Address>().0.clone();
-            match typed.parse() {
-                Ok(ip) => Mode::Join(ip),
-                Err(_) => {
+            // Bạn bè vừa gửi mã thì mã đang nằm sẵn trong bộ nhớ tạm, chỉ cần bấm nút.
+            let typed = !world.resource::<Address>().0.is_empty();
+            world.resource_scope(|world, mut address: Mut<Address>| {
+                if !typed {
+                    let clipboard = world.get_resource_mut::<Clipboard>();
+                    address.paste(clipboard.map(Mut::into_inner));
+                }
+            });
+            match world.resource::<Address>().0.parse() {
+                Ok(room) => Mode::Join(room),
+                Err(()) => {
+                    // Thứ vừa dán không phải mã thì bỏ, để lần bấm sau dán lại.
+                    if !typed {
+                        world.resource_mut::<Address>().0.clear();
+                    }
                     notice(
                         world,
-                        "Gõ địa chỉ IP của chủ phòng, ví dụ 192.168.1.5".into(),
+                        "Mã phòng không đúng. Hãy sao chép lại cả mã chủ phòng gửi, hoặc gõ IP trong mạng LAN, ví dụ 192.168.1.5".into(),
                     );
                     return;
                 }
@@ -525,7 +564,13 @@ fn choose(world: &mut World, item: Item) {
         }
     };
     if let Err(error) = connect(world, mode) {
-        notice(world, format!("Không kết nối được: {error}"));
+        let text = if mode == Mode::Host {
+            "Không mở được phòng. Máy này có đang mở phòng ở một cửa sổ khác không?"
+        } else {
+            "Máy này không cho game dùng mạng."
+        };
+        error!("{text} {error}");
+        notice(world, text.into());
         return;
     }
     let mut menus = world.query_filtered::<Entity, With<Menu>>();
@@ -542,23 +587,57 @@ fn notice(world: &mut World, text: String) {
 }
 
 fn type_address(
-    mut keys: MessageReader<KeyboardInput>,
+    mut typed: MessageReader<KeyboardInput>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut clipboard: Option<ResMut<Clipboard>>,
     mut address: ResMut<Address>,
     mut picked: ResMut<Picked>,
 ) {
-    for key in keys.read().filter(|key| key.state.is_pressed()) {
+    let command = keys.any_pressed([
+        KeyCode::ControlLeft,
+        KeyCode::ControlRight,
+        KeyCode::SuperLeft,
+        KeyCode::SuperRight,
+    ]);
+    for key in typed.read().filter(|key| key.state.is_pressed()) {
         if key.key_code == KeyCode::Backspace {
             address.0.pop();
+        } else if command {
+            if key.key_code == KeyCode::KeyV {
+                address.paste(clipboard.as_deref_mut());
+                if !address.0.is_empty() {
+                    picked.0 = Item::Join;
+                }
+            }
         } else if let Some(text) = &key.text {
-            let allowed = text.chars().filter(|c| c.is_ascii_digit() || *c == '.');
-            let allowed: String = allowed.collect();
-            if !allowed.is_empty() {
+            let before = address.0.len();
+            address.add(text);
+            if address.0.len() > before {
                 picked.0 = Item::Join;
             }
-            address.0 += &allowed;
-            address.0.truncate(15);
         }
     }
+}
+
+/// K: sao chép mã phòng, cả khi ván đang chạy để mời thêm người.
+fn copy_code(
+    keys: Res<ButtonInput<KeyCode>>,
+    tunnel: Option<Res<Tunnel>>,
+    clipboard: Option<ResMut<Clipboard>>,
+    mut news: MessageWriter<News>,
+) {
+    if !keys.just_pressed(KeyCode::KeyK) {
+        return;
+    }
+    let (Some(code), Some(mut clipboard)) = (tunnel.and_then(|tunnel| tunnel.code()), clipboard)
+    else {
+        return;
+    };
+    let text = match clipboard.set_text(code.to_string()) {
+        Ok(()) => "Đã sao chép mã phòng, hãy dán cho bạn bè.",
+        Err(_) => "Máy không cho sao chép, hãy gõ lại mã phòng.",
+    };
+    news.write(News(text.into()));
 }
 
 fn menu_keys(keys: Res<ButtonInput<KeyCode>>, mut picked: ResMut<Picked>, mut commands: Commands) {
@@ -587,7 +666,8 @@ fn label_menu(
                 wish.0.map_or("Ngẫu nhiên", Role::name)
             ),
             Item::Host => "Mở phòng cho bạn bè".into(),
-            Item::Join if address.0.is_empty() => "Vào phòng: gõ địa chỉ IP".into(),
+            Item::Join if address.0.is_empty() => "Vào phòng: dán mã hoặc gõ IP".into(),
+            Item::Join if address.0.len() > 15 => format!("Vào phòng: {}…", &address.0[..12]),
             Item::Join => format!("Vào phòng: {}", address.0),
             Item::Guide => "Hướng dẫn chơi".into(),
             Item::Settings => "Cài đặt (Esc)".into(),
@@ -600,12 +680,16 @@ fn label_menu(
     }
 }
 
+const RETRY: &str = "Bấm Esc, chọn Về menu chính để thử lần nữa.";
+
 fn show_status(
     mode: Res<Mode>,
     lan: Res<Lan>,
     you: Res<You>,
     clock: Res<Clock>,
     client: Res<State<ClientState>>,
+    tunnel: Option<Res<Tunnel>>,
+    transport: Option<Res<NetcodeClientTransport>>,
     round: Option<Single<&Round>>,
     watching: Res<Watching>,
     auras: Query<(&Avatar, &Aura)>,
@@ -613,21 +697,36 @@ fn show_status(
     mut status: Single<&mut Text, With<Status>>,
 ) {
     *joined |= round.is_some();
+    let failure = tunnel.as_ref().and_then(|tunnel| tunnel.failure());
+    let full = transport.is_some_and(|transport| {
+        transport.disconnect_reason() == Some(NetcodeDisconnectReason::ConnectionDenied)
+    });
+    let lost = *client.get() == ClientState::Disconnected;
     let text = match (&*mode, client.get(), round) {
-        (Mode::Join(ip), ClientState::Connecting, _) => format!("Đang kết nối tới {ip}…"),
-        (Mode::Join(ip), ClientState::Disconnected, _) if !*joined => format!(
-            "Không vào được phòng {ip}.\nHãy kiểm tra địa chỉ, và hai máy phải cùng phiên bản game.\nBấm Esc, chọn Về menu chính để thử lần nữa."
-        ),
-        (Mode::Join(ip), ClientState::Disconnected, _) => {
-            format!("Mất kết nối với {ip}. Bấm Esc, chọn Về menu chính để vào lại.")
+        (Mode::Join(_), ..) if full => format!("{FULL}\n{RETRY}"),
+        (Mode::Join(_), ..) if let Some(why) = failure => format!("{why}\n{RETRY}"),
+        (Mode::Join(Room::Code(_)), ClientState::Connecting, _) => "Đang tìm phòng…".into(),
+        (Mode::Join(Room::Lan(ip)), ClientState::Connecting, _) => {
+            format!("Đang kết nối tới {ip}…")
         }
+        (Mode::Join(Room::Lan(ip)), ..) if lost && !*joined => format!(
+            "Không vào được phòng {ip}.\nHãy kiểm tra địa chỉ, và hai máy phải cùng phiên bản game.\n{RETRY}"
+        ),
+        (Mode::Join(_), ..) if lost => format!("Mất kết nối với chủ phòng.\n{RETRY}"),
         (_, _, None) => "Đang tải…".into(),
         (_, _, Some(round)) => match (round.stage, you.slot) {
             (Stage::Lobby, _) => {
-                let address = match (&*mode, lan.0) {
-                    (Mode::Host, Some(ip)) => format!("\nBạn bè vào bằng địa chỉ: {ip}"),
-                    _ => String::new(),
-                };
+                let mut address = String::new();
+                if let Some(tunnel) = tunnel.filter(|_| *mode == Mode::Host) {
+                    address += &match (tunnel.code(), failure) {
+                        (Some(code), _) => format!("\nMã phòng (bấm K để sao chép):\n{code}"),
+                        (None, Some(why)) => format!("\n{why}"),
+                        (None, None) => "\nĐang tạo mã phòng…".into(),
+                    };
+                    if let Some(ip) = lan.0 {
+                        address += &format!("\nCùng mạng LAN thì gõ IP cũng được: {ip}");
+                    }
+                }
                 let start = if *mode == Mode::Host {
                     "Bấm Enter để bắt đầu"
                 } else {
@@ -1117,7 +1216,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .reset_all();
-        for (text, expected) in [("x", Item::Wish), ("1", Item::Join)] {
+        for (text, expected) in [("ế", Item::Wish), ("1", Item::Join)] {
             app.world_mut().write_message(KeyboardInput {
                 key_code: KeyCode::Digit1,
                 logical_key: bevy::input::keyboard::Key::Character(text.into()),

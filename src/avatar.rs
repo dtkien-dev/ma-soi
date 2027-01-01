@@ -32,6 +32,9 @@ use crate::{
 pub const WALK_SPEED: f32 = 5.0;
 const POUNCE_DISTANCE: f32 = 4.5;
 const POUNCE_SPEED: f32 = 16.0;
+const NOWHERE: Vec3 = Vec3::new(0.0, -1000.0, 0.0);
+/// Ghế của `Shade`.
+const NOBODY: u8 = SLOTS;
 
 /// Số ghế của nhân vật, quyết định màu áo và tên gọi.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -39,14 +42,23 @@ const POUNCE_SPEED: f32 = 16.0;
 pub struct Avatar(pub u8);
 
 /// Vị trí server gửi cho các máy khác.
-#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub at: Vec3,
     pub yaw: f32,
 }
 
-// shortcut: ban đêm client biết nhân vật nào đang mang hình sói, bản client bị sửa có thể đọc ra
-// tên; khi chơi với người lạ thì dùng visibility filter của replicon để giấu sói ở xa.
+/// Dưới lòng đất: chưa biết ở đâu thì không được hiện ra giữa làng.
+impl Default for Pose {
+    fn default() -> Self {
+        Self {
+            at: NOWHERE,
+            yaw: 0.0,
+        }
+    }
+}
+
+/// Máy khách không nhận `Form` của người mà nó không được biết, xem `sight.rs`.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub enum Form {
     #[default]
@@ -67,10 +79,16 @@ pub enum Aura {
 #[require(Pose, Doll, Transform, Visibility)]
 pub struct Corpse(pub u8);
 
-/// Vết máu sói để lại sau khi cắn.
+/// Hình của một người hoặc một con sói mà máy khách không được biết là ai, xem `sight.rs`. Chỉ máy khách
+/// mới vẽ nó.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug)]
+#[require(Pose, Form, Aura)]
+pub struct Shade;
+
+/// Vết máu sói để lại sau khi cắn, và giờ của ván lúc nó rơi: máy khách có thể tới gần mới thấy.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug)]
 #[require(Pose, Transform, Visibility)]
-pub struct Blood;
+pub struct Blood(pub f32);
 
 #[derive(Component)]
 struct AuraLight;
@@ -151,11 +169,14 @@ fn model(slot: u8, form: Form) -> usize {
     }
 }
 
+type Owner = AnyOf<(&'static Avatar, &'static Corpse, &'static Shade)>;
+
 /// Ghế của nhân vật hoặc cái xác, và đã chết chưa.
-fn seat(owner: (Option<&Avatar>, Option<&Corpse>)) -> (u8, bool) {
+fn seat(owner: (Option<&Avatar>, Option<&Corpse>, Option<&Shade>)) -> (u8, bool) {
     match owner {
-        (Some(avatar), _) => (avatar.0, false),
-        (None, corpse) => (corpse.map_or(0, |corpse| corpse.0), true),
+        (Some(avatar), ..) => (avatar.0, false),
+        (None, Some(corpse), _) => (corpse.0, true),
+        _ => (NOBODY, false),
     }
 }
 
@@ -195,6 +216,9 @@ pub enum Controls {
     Pounce(TnuaBuiltinDash),
 }
 
+/// Áo của `Shade`.
+const SHADOW: Color = Color::srgb(0.3, 0.3, 0.32);
+
 const COLORS: [(&str, Color); SLOTS as usize] = [
     ("Đỏ", Color::srgb(0.75, 0.15, 0.13)),
     ("Cam", Color::srgb(0.95, 0.5, 0.1)),
@@ -228,9 +252,17 @@ const LOOKS: [(Color, Color); SLOTS as usize] = [
 
 /// Màu nhuộm cho vật liệu này của người; `None` thì để nguyên như trong file.
 fn dye(slot: u8, material: &str) -> Option<Color> {
-    let (hair, skin) = LOOKS[slot as usize];
+    // Bóng của ai cũng như nhau, không thì màu tóc và màu da mách tên họ.
+    let (shirt, hair, skin) = match LOOKS.get(slot as usize) {
+        Some(&(hair, skin)) => (color(slot), hair, skin),
+        None => (
+            SHADOW,
+            Color::srgb(0.2, 0.19, 0.19),
+            Color::srgb(0.62, 0.55, 0.5),
+        ),
+    };
     match material {
-        "Shirt" => Some(color(slot)),
+        "Shirt" => Some(shirt),
         "Hair" => Some(hair),
         "Skin" => Some(skin),
         _ => None,
@@ -246,7 +278,7 @@ pub fn plugin(app: &mut App) {
     .add_systems(
         Update,
         (
-            glide.run_if(not(authority)),
+            (take_shape, glide, sink).chain().run_if(not(authority)),
             dress,
             dress_marks,
             change_look.run_if(resource_exists::<Wardrobe>),
@@ -371,7 +403,7 @@ fn publish(mut avatars: Query<(&Transform, &mut Pose), With<Avatar>>) {
 /// Client trượt hình về vị trí mới nhất nhận được thay vì nhảy từng nấc.
 // shortcut: client không tự dự đoán nên thấy mình di chuyển trễ một vòng mạng; mượt trong LAN,
 // khi chơi qua Internet trễ trên khoảng 100 ms thì cần prediction (ví dụ `lightyear`).
-fn glide(time: Res<Time>, mut avatars: Query<(&Pose, &mut Transform), With<Avatar>>) {
+fn glide(time: Res<Time>, mut avatars: Query<(&Pose, &mut Transform), With<Gait>>) {
     let blend = 1.0 - (-18.0 * time.delta_secs()).exp();
     for (pose, mut body) in &mut avatars {
         let facing = Quat::from_rotation_y(pose.yaw);
@@ -385,9 +417,29 @@ fn glide(time: Res<Time>, mut avatars: Query<(&Pose, &mut Transform), With<Avata
     }
 }
 
+fn take_shape(mut commands: Commands, shades: Query<(Entity, &Pose), Added<Shade>>) {
+    for (entity, pose) in &shades {
+        commands.entity(entity).insert((
+            Gait::default(),
+            Doll::default(),
+            Transform::from_translation(pose.at),
+            Visibility::default(),
+        ));
+    }
+}
+
+/// Server thôi cho biết người này ở đâu.
+fn sink(mut unknown: Query<&mut Transform, (With<Gait>, Without<Pose>)>) {
+    for mut body in &mut unknown {
+        if body.translation != NOWHERE {
+            body.translation = NOWHERE;
+        }
+    }
+}
+
 fn dress(
     mut commands: Commands,
-    avatars: Query<Entity, Added<Avatar>>,
+    avatars: Query<Entity, Added<Gait>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -412,13 +464,15 @@ type NewMark = Or<(Added<Corpse>, Added<Blood>)>;
 
 fn dress_marks(
     mut commands: Commands,
-    mut marks: Query<(Entity, &Pose, Option<&mut Doll>), NewMark>,
+    mut marks: Query<(Entity, &Pose, Option<&mut Doll>, Option<&Blood>), NewMark>,
     mut fallen: RemovedComponents<Avatar>,
-    joining: Query<(), Added<Round>>,
+    rounds: Query<Ref<Round>>,
 ) {
     // Người vừa chết biến mất cùng lúc xác hiện ra; người mới vào phòng thì chỉ thấy xác.
     let just_died = fallen.read().count() > 0;
-    for (entity, pose, doll) in &mut marks {
+    let joining = rounds.iter().any(|round| round.is_added());
+    let now = rounds.iter().next().map_or(0.0, |round| round.clock);
+    for (entity, pose, doll, blood) in &mut marks {
         commands.entity(entity).insert(
             Transform::from_translation(pose.at).with_rotation(Quat::from_rotation_y(pose.yaw)),
         );
@@ -439,11 +493,11 @@ fn dress_marks(
                 Kind::Trail
             };
             // Thấy vết máu cùng lúc với cả ván tức là vừa vào phòng, máu đã có từ trước.
-            let stain = if joining.is_empty() {
-                Stain::fresh(kind)
-            } else {
-                Stain::dry(kind)
-            };
+            let mut stain = Stain::dry(kind);
+            if !joining {
+                let age = blood.map_or(0.0, |blood| now - blood.0);
+                stain.age = age.clamp(0.0, stain.age);
+            }
             (stain, Vec3::Y * (0.031 - pose.at.y))
         };
         let place = Transform::from_translation(place);
@@ -455,14 +509,16 @@ fn dress_marks(
 fn change_look(
     wardrobe: Res<Wardrobe>,
     gltfs: Res<Assets<Gltf>>,
-    mut dolls: Query<(Entity, &mut Doll, AnyOf<(&Avatar, &Corpse)>, Option<&Form>)>,
+    mut dolls: Query<(Entity, &mut Doll, Owner, Option<&Form>)>,
     mut commands: Commands,
 ) {
     for (entity, mut doll, owner, form) in &mut dolls {
         // Xác không có `Form`: sói chết giữa đêm cũng nằm lại trong hình người.
-        let form = form.copied().unwrap_or_default();
         let (slot, dead) = seat(owner);
-        if doll.form == Some(form) {
+        // Người đang bị giấu thì giữ nguyên bộ cũ.
+        let hidden = form.is_none() && !dead;
+        let form = form.copied().unwrap_or_default();
+        if hidden || doll.form == Some(form) {
             continue;
         }
         let Some(scene) = gltfs
@@ -498,7 +554,7 @@ fn rig(
     mut graphs: ResMut<Assets<AnimationGraph>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     owners: Query<&ChildOf>,
-    mut dolls: Query<(&mut Doll, AnyOf<(&Avatar, &Corpse)>)>,
+    mut dolls: Query<(&mut Doll, Owner)>,
     children: Query<&Children>,
     paints: Query<(&GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>,
     names: Query<&Name>,
@@ -645,7 +701,7 @@ fn animate(
     time: Res<Time>,
     mut sounds: MessageReader<Sound>,
     wardrobe: Option<Res<Wardrobe>>,
-    mut avatars: Query<(&Avatar, &Pose, &Transform, &Form, &mut Gait, &mut Doll)>,
+    mut avatars: Query<(Owner, &Pose, &Transform, &Form, &mut Gait, &mut Doll)>,
     mut players: Query<(&mut AnimationPlayer, &mut AnimationTransitions)>,
 ) {
     for sound in sounds.read() {
@@ -680,7 +736,7 @@ fn animate(
     }
 
     let delta = time.delta_secs().max(1e-4);
-    for (avatar, _, body, form, mut state, mut doll) in &mut avatars {
+    for (owner, _, body, form, mut state, mut doll) in &mut avatars {
         let moved = body.translation - state.last;
         state.last = body.translation;
         // Xa hơn thế là dịch chuyển tức thời, không phải chạy.
@@ -711,7 +767,7 @@ fn animate(
         };
         let Some(clips) = wardrobe
             .as_ref()
-            .map(|wardrobe| &wardrobe.models[model(avatar.0, *form)].clips)
+            .map(|wardrobe| &wardrobe.models[model(seat(owner).0, *form)].clips)
         else {
             continue;
         };
@@ -767,6 +823,15 @@ mod tests {
         }
         assert!((gait(Human, 6.1, false).1 - 1.0).abs() < 0.01);
         assert!(gait(Human, 4.0, false).1 < gait(Human, 6.0, false).1);
+    }
+
+    #[test]
+    fn a_shade_wears_nobody_elses_colors() {
+        for part in ["Shirt", "Hair", "Skin"] {
+            let shade = dye(NOBODY, part).unwrap();
+            assert!((0..SLOTS).all(|slot| dye(slot, part) != Some(shade)));
+        }
+        assert_eq!(dye(NOBODY, "Shirt"), Some(SHADOW));
     }
 
     #[test]

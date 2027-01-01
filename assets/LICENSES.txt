@@ -37,14 +37,15 @@ village.glb
     https://kaylousberg.itch.io/halloween-bits
     License checked on the pack page (CC0 1.0) and in the license file inside the pack.
   - Flame, claw marks, bars, the broken door, the palisade, crow and scarecrow were made for this
-    game by a script; the palisade wood is recoloured from the Medieval Village MegaKit.
+    game by a script (the flame: scripts/art/flame.py); the palisade wood is recoloured from the
+    Medieval Village MegaKit.
 
 Changes: parts combined, polygons reduced, textures resized and recoloured, clips retargeted
 and trimmed, wolf rescaled to half size.
 In wolf.glb: surface subdivided and smoothed; fur tufts, fangs, claws and vertex colours were made
-for this game by a script.
-In nature.glb: grass clumps rebuilt by a script (they still use the pack's grass texture), leaf cards
-thinned out, vertex colours replaced, stones flattened, textures recoloured.
+for this game by scripts/art/wolf.py.
+In nature.glb: grass clumps rebuilt by scripts/art/nature.py (they still use the pack's grass
+texture), leaf cards thinned out, vertex colours replaced, stones flattened, textures recoloured.
 In village.glb: props resized and merged per house, stall side curtains removed, walls and door
 resized, windows shuttered, well retextured and lidded, textures recoloured.
 

@@ -223,7 +223,7 @@ pub fn random() -> f32 {
     (RandomState::new().build_hasher().finish() >> 40) as f32 / (1 << 24) as f32
 }
 
-fn shuffle<T>(items: &mut [T]) {
+pub fn shuffle<T>(items: &mut [T]) {
     for i in (1..items.len()).rev() {
         items.swap(i, (random() * (i + 1) as f32) as usize);
     }

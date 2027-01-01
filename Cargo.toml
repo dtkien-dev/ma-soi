@@ -6,12 +6,15 @@ edition = "2024"
 [dependencies]
 avian3d = "0.8"
 # system_font_discovery: font mặc định của Bevy không có dấu tiếng Việt.
-bevy = { version = "0.20", features = ["system_font_discovery", "serialize", "wav"] }
+bevy = { version = "0.20", features = ["system_font_discovery", "serialize", "system_clipboard", "wav"] }
 bevy-tnua = "0.33"
 bevy-tnua-avian3d = "0.13"
 bevy_replicon = "0.45"
 bevy_replicon_renet = "0.21"
+# Đường hầm mã phòng, xem `tunnel.rs`. Bỏ `fast-apple-datapath` vì nó gọi API riêng của Apple.
+iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring"] }
 serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.55", default-features = false, features = ["macros", "net", "rt", "sync", "time"] }
 # Phải cùng bản với Bevy, chỉ để đặt icon cửa sổ.
 winit = { version = "0.30", default-features = false }
 
