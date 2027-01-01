@@ -8,6 +8,7 @@ use bevy::{
     prelude::*,
     text::EditableText,
     ui_widgets::TextInput,
+    window::PrimaryWindow,
 };
 use bevy_replicon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,12 @@ const LONGEST: usize = 120;
 const PACE: f32 = 1.5;
 const BURST: f32 = 3.0 * PACE;
 const LINES: usize = 8;
+/// Mép dưới của khung, ngay trên bảy dòng tin của làng.
+const BOTTOM: f32 = 290.0;
+/// Chiều cao một dòng chữ cỡ 17; khung cao đúng bội số của nó để dòng trên cùng không bị cắt ngang.
+const LINE: f32 = 17.0 * 1.2;
+/// Nền sau chữ, để đọc được cả trên cỏ sáng.
+const BACK: Color = Color::srgba(0.0, 0.0, 0.0, 0.6);
 /// Không gõ gì thì tin cũ hơn mức này (giây) tự ẩn.
 const FRESH: f32 = 30.0;
 
@@ -62,6 +69,9 @@ impl Crowd {
 
 #[derive(Component)]
 struct Board;
+/// Khung chữ, cắt những dòng cũ không còn chỗ.
+#[derive(Component)]
+struct Pane;
 #[derive(Component)]
 struct Talk;
 #[derive(Component)]
@@ -105,19 +115,28 @@ fn setup(mut commands: Commands) {
                 display: Display::None,
                 position_type: PositionType::Absolute,
                 left: px(20),
-                bottom: px(290),
-                // Hẹp hơn thì mới không chạm biểu ngữ giữa màn hình, vốn nằm ngang hàng với những dòng trên cùng.
+                bottom: px(BOTTOM),
+                // Rộng hơn thì chạm biểu ngữ giữa màn hình, vốn nằm ngang hàng với những dòng trên cùng.
                 width: px(340),
-                max_height: px(230),
                 flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::End,
-                overflow: Overflow::clip(),
                 row_gap: px(4),
                 ..default()
             },
         ))
         .with_children(|board| {
-            board.spawn((Talk, Text::default(), font(17.0)));
+            board
+                .spawn((
+                    Pane,
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        justify_content: JustifyContent::End,
+                        overflow: Overflow::clip(),
+                        padding: UiRect::horizontal(px(8)),
+                        ..default()
+                    },
+                    BackgroundColor(BACK),
+                ))
+                .with_child((Talk, Text::default(), font(17.0)));
             board.spawn((
                 Entry,
                 TextInput,
@@ -133,6 +152,8 @@ fn setup(mut commands: Commands) {
                     padding: UiRect::axes(px(8), px(4)),
                     ..default()
                 },
+                // Câu dài thì trượt ngang; xuống dòng thì chỉ còn thấy mấy chữ cuối.
+                TextLayout::no_wrap(),
                 BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.8)),
             ));
             board.spawn((Help, Text::default(), font(15.0)));
@@ -260,6 +281,18 @@ fn pass_on(
     }
 }
 
+/// Khung chữ cao tối đa bao nhiêu khi màn hình rộng chừng này, tính theo cỡ chữ gốc. Hẹp hơn 16:9 thì
+/// biểu ngữ lấn sang trái, nên khung phải nằm gọn bên dưới nó.
+fn tallest(width: f32, typing: bool) -> f32 {
+    // 1280 trừ sai số làm tròn của cỡ chữ.
+    let lines = match (width < 1279.0, typing) {
+        (false, _) => 8.0,
+        (true, false) => 6.0,
+        (true, true) => 4.0,
+    };
+    lines * LINE
+}
+
 fn show(
     time: Res<Time<Real>>,
     mode: Res<Mode>,
@@ -268,10 +301,13 @@ fn show(
     you: Res<You>,
     round: Option<Single<&Round>>,
     focus: Res<InputFocus>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    scale: Res<UiScale>,
     mut chats: MessageReader<Chat>,
     mut heard: ResMut<Heard>,
     mut board: Single<&mut Node, With<Board>>,
-    mut entry: Single<(Entity, &mut Node), (With<Entry>, Without<Board>)>,
+    mut pane: Single<&mut Node, (With<Pane>, Without<Board>)>,
+    mut entry: Single<(Entity, &mut Node), (With<Entry>, Without<Board>, Without<Pane>)>,
     mut talk: Single<&mut Text, With<Talk>>,
     mut help: Single<&mut Text, (With<Help>, Without<Talk>)>,
 ) {
@@ -305,6 +341,12 @@ fn show(
             format!("{group}{speaker}: {}", chat.text)
         })
         .collect();
+    let width = window.map_or(f32::INFINITY, |window| window.width() / scale.0);
+    // Trống mà vẫn hiện thì nền thành một vạch mờ.
+    let shown = (display(!lines.is_empty()), px(tallest(width, typing)));
+    if (pane.display, pane.max_height) != shown {
+        (pane.display, pane.max_height) = shown;
+    }
     talk.set_if_neq(Text(lines.join("\n")));
     let stage = round.map_or(Stage::Lobby, |round| round.stage);
     let wolf = you.role == Some(Role::Wolf);
@@ -326,6 +368,20 @@ fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pane_cuts_between_lines_and_stays_below_the_banner() {
+        // Mép dưới của hai dòng biểu ngữ, và chỗ của ô nhập với dòng nhắc dưới khung chữ.
+        const BANNER: f32 = 278.0;
+        for (typing, below) in [(false, 22.0), (true, 56.0)] {
+            for width in [1024.0, 1152.0, 1280.0] {
+                let tall = tallest(width, typing);
+                assert_eq!((tall / LINE).fract(), 0.0);
+                let top = 720.0 - BOTTOM - below - tall;
+                assert!(width >= 1280.0 || top >= BANNER, "{width}: {top}");
+            }
+        }
+    }
 
     #[test]
     fn messages_are_cut_short_and_cannot_fake_another_line() {
