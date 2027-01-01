@@ -5,6 +5,7 @@
 
 use std::{
     net::{Ipv4Addr, SocketAddr, UdpSocket},
+    str::FromStr,
     time::SystemTime,
 };
 
@@ -18,17 +19,19 @@ use bevy_replicon_renet::{
     },
     renet::ConnectionConfig,
 };
+use iroh::{Endpoint, EndpointId, RelayMode, endpoint::presets};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     avatar::{Aura, Avatar, Blood, Corpse, Form, Pose},
     round::{Role, Round, SLOTS},
     sound::Sound,
+    tunnel::Tunnel,
 };
 
 const PORT: u16 = 7777;
 /// Đổi khi giao thức thay đổi để bản cũ không vào nhầm phòng bản mới.
-const PROTOCOL_ID: u64 = 0x3A50_1005;
+pub const PROTOCOL_ID: u64 = 0x3A50_1005;
 
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub enum Mode {
@@ -36,7 +39,24 @@ pub enum Mode {
     Menu,
     Solo,
     Host,
-    Join(Ipv4Addr),
+    Join(Room),
+}
+
+/// Nơi chủ phòng đang chờ.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Room {
+    Lan(Ipv4Addr),
+    Code(EndpointId),
+}
+
+impl FromStr for Room {
+    type Err = ();
+
+    fn from_str(text: &str) -> Result<Self, ()> {
+        let lan = text.parse().map(Self::Lan);
+        lan.or_else(|_| text.to_lowercase().parse().map(Self::Code))
+            .map_err(|_| ())
+    }
 }
 
 /// Máy này có quyền quyết định luật chơi không (chơi một mình hoặc chủ phòng).
@@ -133,7 +153,7 @@ fn remember_you(mut messages: MessageReader<You>, mut you: ResMut<You>) {
     }
 }
 
-/// Mở cổng (chủ phòng) hoặc gọi tới chủ phòng.
+/// Mở phòng (chủ phòng) hoặc gọi tới chủ phòng.
 pub fn connect(world: &mut World, mode: Mode) -> Result {
     let channels = world.resource::<RepliconChannels>();
     let config = ConnectionConfig {
@@ -156,17 +176,37 @@ pub fn connect(world: &mut World, mode: Mode) -> Result {
                 },
                 socket,
             )?;
+            // Cổng đã mở nên bạn bè trong LAN vẫn vào được dù đường hầm hỏng.
+            world.insert_resource(Tunnel::host(
+                Endpoint::builder(presets::N0),
+                RelayMode::Default.relay_map(),
+                PORT,
+            )?);
             world.insert_resource(RenetServer::new(config));
             world.insert_resource(transport);
         }
-        Mode::Join(ip) => {
-            let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+        Mode::Join(room) => {
+            let (socket, server_addr) = match room {
+                Room::Lan(ip) => (
+                    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?,
+                    SocketAddr::from((ip, PORT)),
+                ),
+                Room::Code(code) => {
+                    let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+                    let mouth = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+                    mouth.connect(socket.local_addr()?)?;
+                    let server_addr = mouth.local_addr()?;
+                    let tunnel = Tunnel::join(Endpoint::builder(presets::N0), code, mouth)?;
+                    world.insert_resource(tunnel);
+                    (socket, server_addr)
+                }
+            };
             let transport = NetcodeClientTransport::new(
                 current_time,
                 ClientAuthentication::Unsecure {
                     client_id: current_time.as_nanos() as u64,
                     protocol_id: PROTOCOL_ID,
-                    server_addr: SocketAddr::from((ip, PORT)),
+                    server_addr,
                     user_data: None,
                 },
                 socket,

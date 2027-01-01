@@ -26,6 +26,7 @@ mod settings;
 mod sound;
 #[cfg(test)]
 mod tests;
+mod tunnel;
 mod village;
 
 fn main() {

@@ -31,7 +31,7 @@ use crate::{
     combat::{Attack, Bite, Die, Hurt, Intent, MAX_HEALTH, Status},
     houses::{Hinge, Model, Plain, Shown},
     hud::Veil,
-    net::{Input, Mode, Order, You},
+    net::{Input, Mode, Order, Room, You},
     player::{OrbitCamera, Watching},
     round::{
         CHOICE_END, ELBOW_ROOM, HUNT_END, Human, Role, Round, SLOTS, Stage, Table, VOTE_TIME, Wish,
@@ -3176,12 +3176,13 @@ struct Network {
 
 impl Network {
     fn new() -> Self {
-        let [host, client] = [Mode::Host, Mode::Join(Ipv4Addr::LOCALHOST)].map(Game::new);
+        let [host, client] =
+            [Mode::Host, Mode::Join(Room::Lan(Ipv4Addr::LOCALHOST))].map(Game::new);
         Self::connect(host, client)
     }
 
     fn with_models() -> Self {
-        let [host, client] = [Mode::Host, Mode::Join(Ipv4Addr::LOCALHOST)].map(|mode| {
+        let [host, client] = [Mode::Host, Mode::Join(Room::Lan(Ipv4Addr::LOCALHOST))].map(|mode| {
             let mut game = Game::build(mode, true);
             game.wait_for_models();
             game
@@ -3490,7 +3491,8 @@ fn vote_totals_stay_put_once_voting_ends() {
         assert_eq!(network.client.round().votes, [0; SLOTS as usize]);
     }
 
-    let [mut host, client] = [Mode::Host, Mode::Join(Ipv4Addr::LOCALHOST)].map(Game::new);
+    let [mut host, client] =
+        [Mode::Host, Mode::Join(Room::Lan(Ipv4Addr::LOCALHOST))].map(Game::new);
     host.run(0.5);
     host.order(Order::Ready);
     let mine = seats(&mut host).0;
@@ -3565,7 +3567,7 @@ fn the_dead_may_skip_the_day_once_nobody_real_is_alive() {
 
 #[test]
 fn never_getting_in_is_not_called_a_lost_connection() {
-    let mut stranger = Game::new(Mode::Join(Ipv4Addr::LOCALHOST));
+    let mut stranger = Game::new(Mode::Join(Room::Lan(Ipv4Addr::LOCALHOST)));
     stranger.run(0.1);
     assert!(stranger.sees("Không vào được phòng") && stranger.sees("cùng phiên bản"));
 
@@ -3575,7 +3577,7 @@ fn never_getting_in_is_not_called_a_lost_connection() {
     } = Network::new();
     host.app.disconnect_client(&mut client.app);
     client.run(0.1);
-    assert!(client.sees("Mất kết nối với") && !client.sees("Không vào được phòng"));
+    assert!(client.sees("Mất kết nối với chủ phòng") && !client.sees("Không vào được phòng"));
 }
 
 #[test]
@@ -3634,7 +3636,8 @@ fn guest_leaving_is_replaced_by_a_bot() {
 
 #[test]
 fn a_newcomer_casts_their_own_vote_and_leaves_it_to_the_bot() {
-    let [mut host, client] = [Mode::Host, Mode::Join(Ipv4Addr::LOCALHOST)].map(Game::new);
+    let [mut host, client] =
+        [Mode::Host, Mode::Join(Room::Lan(Ipv4Addr::LOCALHOST))].map(Game::new);
     host.run(0.5);
     host.order(Order::Ready);
     host.set_clock(DUSK + 5.0);
@@ -3787,7 +3790,7 @@ fn corpses_fall_once_and_already_lie_down_for_latecomers() {
     assert!((0.1..1.0).contains(&falling), "phải thấy ngã: {falling}");
 
     let Network { host, .. } = &mut network;
-    let mut late = Game::build(Mode::Join(Ipv4Addr::LOCALHOST), true);
+    let mut late = Game::build(Mode::Join(Room::Lan(Ipv4Addr::LOCALHOST)), true);
     late.wait_for_models();
     host.app.connect_client(&mut late.app);
     for _ in 0..30 {

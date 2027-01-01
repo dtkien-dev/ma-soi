@@ -49,12 +49,26 @@ Chưa có bản cho trình duyệt và điện thoại.
 ## Chơi
 
 - **Một mình:** chọn vai hoặc để ngẫu nhiên, rồi bấm Enter.
-- **Cùng bạn bè:** một người chọn "Mở phòng" và đọc địa chỉ IP trên màn hình; người khác gõ địa chỉ
-  đó ở menu rồi bấm Enter. Mọi người phải cùng mạng LAN và cùng phiên bản game. Muốn chơi qua
-  Internet, chủ phòng phải mở cổng UDP 7777. Nên gọi thoại vì game chưa có khung chat.
+- **Cùng bạn bè, ở đâu cũng được:** một người chọn "Mở phòng", đợi vài giây cho hiện mã phòng rồi bấm K để sao
+  chép và gửi cho bạn bè. Người khác sao chép mã đó, bấm "Vào phòng" ở menu (hoặc Ctrl+V, trên Mac là
+  Cmd+V, rồi Enter). Không phải chỉnh router, không cần tài khoản. Mỗi lần mở phòng là một mã mới.
+- **Cùng mạng LAN:** có thể gõ địa chỉ IP hiện dưới mã phòng thay cho mã. Cách này không cần Internet.
+
+Mọi người phải cùng phiên bản game, tối đa 8 người một phòng.
 
 Lần đầu chơi thì mở "Hướng dẫn chơi" ở menu. Trong ván, thẻ giấy bên phải nhắc vai của bạn nên làm gì ở từng
 pha; bấm H để tắt hoặc bật.
+
+### Mã phòng hoạt động ra sao
+
+Game dùng thư viện [iroh](https://github.com/n0-computer/iroh) để nối thẳng hai máy; không nối thẳng được thì đi vòng
+qua máy chủ trung chuyển (relay) công cộng của công ty n0. Dữ liệu được mã hóa giữa hai máy, relay không đọc được,
+nhưng n0 thấy địa chỉ IP, giờ giấc và dung lượng; người trong phòng cũng có thể thấy IP của nhau. Ai có mã đều vào
+được phòng, nên chỉ gửi cho người quen.
+
+Relay này miễn phí, [chỉ dành cho thử nghiệm và chơi cho vui](https://docs.iroh.computer/iroh-services/relays/public),
+có giới hạn tốc độ và không cam kết luôn chạy. Khi nó ngừng hoặc bỏ hỗ trợ bản iroh cũ thì mã phòng không dùng được,
+còn chơi trong LAN vẫn bình thường.
 
 ## Một ngày trong làng
 
@@ -101,6 +115,7 @@ Bấm chuột để xoay camera, Esc thả chuột, Esc lần nữa mở hoặc 
 Q tuyệt chiêu của vai, R bình độc (chỉ Phù thủy), 1-8 bỏ phiếu hoặc tố cáo (Tiên tri ban đêm: soi; Trưởng làng khi hòa phiếu: chọn người bị truy nã), Enter bỏ qua ngày.
 E là đồ dùng vai nào cũng có: gia cố cửa (ngày) hoặc ném đuốc làm chậm sói (đêm).
 Góc dưới màn hình chỉ hiện những phím dùng được ngay lúc đó.
+K sao chép mã phòng (chủ phòng).
 H tắt hoặc bật lời hướng dẫn và nhắc phím. Chơi một mình thì giữ T để tua thời gian.
 
 ## Cài đặt
@@ -140,7 +155,8 @@ cho Linux và Windows (trong Git Bash). Mỗi lần push lên `master`, `.github
 
 ## Mã nguồn
 
-Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `round.rs` là luật
+Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `tunnel.rs` là đường hầm mã phòng,
+`round.rs` là luật
 ván chơi, `combat.rs` là đòn đánh và tuyệt chiêu, `bots.rs` là bot, `village.rs` là bản đồ và cửa,
 `houses.rs` là hình nhà cửa và đồ vật, `nature.rs` là hình cây cỏ, `clock.rs` là giờ giấc và bầu trời,
 `settings.rs` là cài đặt, `guide.rs` là hướng dẫn chơi, `avatar.rs` là nhân vật và hoạt ảnh,
@@ -150,4 +166,5 @@ Mô hình nhân vật, nhà cửa, đồ vật và cây cỏ nằm trong `assets
 giấy phép OFL (xem `assets/LICENSES.txt`).
 Thư mục này phải nằm cạnh file chạy.
 
-Chạy `cargo test` để kiểm tra toàn bộ luật, kể cả nối mạng giả lập và ván toàn bot.
+Chạy `cargo test` để kiểm tra toàn bộ luật, kể cả nối mạng giả lập và ván toàn bot. Có Internet thì chạy thêm
+`cargo test relay -- --ignored --nocapture` để thử mã phòng qua relay thật.
