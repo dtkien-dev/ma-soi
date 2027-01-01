@@ -171,7 +171,8 @@ struct Model {
 #[derive(Resource)]
 struct Wardrobe {
     models: [Model; FILES.len()],
-    shirts: [Option<Handle<StandardMaterial>>; SLOTS as usize],
+    /// Vật liệu đã nhuộm theo ghế và tên vật liệu trong file.
+    dyed: HashMap<(u8, String), Handle<StandardMaterial>>,
     fur: Handle<StandardMaterial>,
     glow: Handle<StandardMaterial>,
     eye: Handle<Mesh>,
@@ -213,6 +214,29 @@ pub fn color(slot: u8) -> Color {
     COLORS[slot as usize].1
 }
 
+/// Màu tóc và độ sẫm của da theo ghế, cho dễ nhận mặt. Như màu áo, không nói gì về vai.
+const LOOKS: [(Color, Color); SLOTS as usize] = [
+    (Color::srgb(0.3, 0.17, 0.1), Color::srgb(1.0, 0.95, 0.92)),
+    (Color::srgb(0.62, 0.25, 0.1), Color::WHITE),
+    (Color::srgb(0.13, 0.11, 0.11), Color::srgb(0.8, 0.7, 0.62)),
+    (Color::srgb(0.85, 0.66, 0.36), Color::WHITE),
+    (Color::srgb(0.66, 0.46, 0.24), Color::WHITE),
+    (Color::srgb(0.12, 0.1, 0.12), Color::srgb(0.62, 0.5, 0.43)),
+    (Color::srgb(0.68, 0.67, 0.66), Color::srgb(0.92, 0.84, 0.78)),
+    (Color::srgb(0.4, 0.22, 0.13), Color::srgb(0.86, 0.76, 0.68)),
+];
+
+/// Màu nhuộm cho vật liệu này của người; `None` thì để nguyên như trong file.
+fn dye(slot: u8, material: &str) -> Option<Color> {
+    let (hair, skin) = LOOKS[slot as usize];
+    match material {
+        "Shirt" => Some(color(slot)),
+        "Hair" => Some(hair),
+        "Skin" => Some(skin),
+        _ => None,
+    }
+}
+
 pub fn plugin(app: &mut App) {
     app.add_plugins((
         TnuaControllerPlugin::<Controls>::new(FixedUpdate),
@@ -252,10 +276,12 @@ fn load(
             file: server.load(file),
             ..default()
         }),
-        shirts: default(),
+        dyed: default(),
+        // Màu lông nằm sẵn trong đỉnh của mô hình.
         fur: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.2, 0.18, 0.2),
-            perceptual_roughness: 0.9,
+            perceptual_roughness: 0.62,
+            // Búi lông là phiến mỏng, thấy cả mặt sau; không lật normal để mặt sau khỏi đen.
+            cull_mode: None,
             ..default()
         }),
         glow: materials.add(StandardMaterial {
@@ -489,7 +515,7 @@ fn rig(
     let form = doll.form.unwrap_or_default();
     let Wardrobe {
         models,
-        shirts,
+        dyed,
         fur,
         glow,
         eye,
@@ -509,15 +535,17 @@ fn rig(
 
     for part in children.iter_descendants(ready.entity) {
         if let Ok((name, paint)) = paints.get(part) {
-            let paint = match (form, name.0.as_str()) {
-                (Form::Human, "Shirt") => shirts[slot as usize].get_or_insert_with(|| {
-                    let cloth = materials.get(&paint.0).cloned().unwrap_or_default();
-                    materials.add(StandardMaterial {
-                        base_color: color(slot),
-                        ..cloth
+            let paint = match (form, dye(slot, &name.0)) {
+                (Form::Human, Some(base_color)) => {
+                    dyed.entry((slot, name.0.clone())).or_insert_with(|| {
+                        let plain = materials.get(&paint.0).cloned().unwrap_or_default();
+                        materials.add(StandardMaterial {
+                            base_color,
+                            ..plain
+                        })
                     })
-                }),
-                (Form::Wolf, "Main" | "Main_Light") => &*fur,
+                }
+                (Form::Wolf, _) if name.0.starts_with("Main") => &*fur,
                 _ => continue,
             };
             commands.entity(part).insert(MeshMaterial3d(paint.clone()));
@@ -528,7 +556,10 @@ fn rig(
                 commands.entity(part).with_child((
                     Mesh3d(eye.clone()),
                     MeshMaterial3d(glow.clone()),
-                    Transform::from_xyz(x, 0.0016, 0.0018),
+                    // Mắt xếch: dẹt lại và chúi về phía mũi.
+                    Transform::from_xyz(x, 0.0016, 0.0018)
+                        .with_rotation(Quat::from_rotation_x(0.45))
+                        .with_scale(Vec3::new(0.7, 0.72, 1.25)),
                 ));
             }
         }
@@ -822,7 +853,7 @@ mod tests {
                 let (acts, materials): (&[_], &[_]) = match form {
                     Form::Human => (
                         &[Act::JAB.clip, Act::CROSS.clip, Act::FLINCH.clip, DEATH],
-                        &["Shirt"],
+                        &["Shirt", "Hair", "Skin"],
                     ),
                     Form::Wolf => (
                         &[Act::POUNCE.clip, Act::WOLF_FLINCH.clip],

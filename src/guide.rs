@@ -18,9 +18,9 @@ const ADVICE_TIME: f32 = 9.0;
 const PAPER: Color = Color::srgb(0.894, 0.824, 0.659);
 const TAN: Color = Color::srgb(0.804, 0.714, 0.518);
 const INK: Color = Color::srgb(0.169, 0.102, 0.063);
-const FADED: Color = Color::srgb(0.365, 0.275, 0.188);
-const RED: Color = Color::srgb(0.478, 0.122, 0.078);
-const WOOD: Color = Color::srgb(0.29, 0.173, 0.094);
+pub const FADED: Color = Color::srgb(0.365, 0.275, 0.188);
+pub const RED: Color = Color::srgb(0.478, 0.122, 0.078);
+pub const WOOD: Color = Color::srgb(0.29, 0.173, 0.094);
 
 /// Các trang của bảng Hướng dẫn chơi: tên trang, rồi từng dòng gồm nhãn và nội dung.
 const PAGES: [(&str, &[(&str, &str)]); 5] = [
@@ -464,7 +464,7 @@ pub fn plugin(app: &mut App) {
     );
 }
 
-fn paper(node: Node) -> impl Bundle {
+pub fn paper(node: Node) -> impl Bundle {
     (
         Node {
             flex_direction: FlexDirection::Column,
@@ -479,7 +479,7 @@ fn paper(node: Node) -> impl Bundle {
 }
 
 /// Chữ trên giấy, không có bóng đen như chữ trên trời.
-fn ink(text: impl Into<String>, font: TextFont, color: Color) -> impl Bundle {
+pub fn ink(text: impl Into<String>, font: TextFont, color: Color) -> impl Bundle {
     (
         Text::new(text),
         font,

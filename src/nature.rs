@@ -7,6 +7,7 @@ use std::{
 
 use bevy::{
     asset::RenderAssetUsages,
+    camera::visibility::VisibilityRange,
     gltf::{Gltf, GltfMaterial, GltfMesh},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
@@ -23,8 +24,10 @@ use crate::{
 const FILE: &str = "nature.glb";
 /// Cạnh một ô texture cỏ (m).
 const GRASS_TILE: f32 = 7.0;
-/// Mỗi cụm gồm 9 bụi cỏ trong bán kính khoảng 1,5 m.
-const GRASS_CLUMPS: u32 = 260;
+/// Mỗi cụm gồm 30 bụi cỏ thấp, dày ở giữa và thưa dần ra mép, trong bán kính khoảng 1,5 m.
+const GRASS_CLUMPS: u32 = 520;
+/// Xa hơn thế thì bụi cỏ chỉ còn vài điểm ảnh, không đáng vẽ (m).
+const GRASS_RANGE: f32 = 45.0;
 /// Rừng già ngoài hàng rào, chỉ để nhìn.
 const OLD_TREES: u32 = 200;
 const TREE_MODELS: [&str; 5] = ["Pine1", "Tree1", "Pine2", "Pine1", "Tree2"];
@@ -209,7 +212,7 @@ fn plant(
 
     // Lá úa cho hợp không khí; rừng ngoài rào tối hơn, nhưng không tối nền trong làng.
     let mut old_looks = HashMap::new();
-    for name in ["Pine", "Leaves", "Bark", "Grass"] {
+    for name in ["Pine", "Leaves", "Bark"] {
         let Some(paint) = gltf.named_materials.get(name) else {
             continue;
         };
@@ -241,6 +244,9 @@ fn plant(
             // Bóng của những thứ này không ai thấy mà vẫn tốn một lượt vẽ mỗi tầng bóng.
             if far || name.starts_with("Grass") || name.starts_with("Path") {
                 thing.insert(NotShadowCaster);
+            }
+            if name.starts_with("Grass") {
+                thing.insert(VisibilityRange::abrupt(0.0, GRASS_RANGE));
             }
             if !far && TREE_MODELS.contains(&name) {
                 thing.insert(Canopy);
@@ -293,7 +299,7 @@ fn plant(
         let at = Vec2::from_angle(i as f32 * 2.399_963 + 0.5) * radius;
         if grass_grows(at) {
             let model = if i % 3 == 0 { "Grass2" } else { "Grass1" };
-            put(model, stand(at, 0.0, i as f32), i % 2 == 1);
+            put(model, stand(at, 0.0, i as f32), i % 4 != 0);
         }
     }
 }

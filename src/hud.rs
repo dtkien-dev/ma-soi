@@ -2,12 +2,13 @@
 
 use std::net::Ipv4Addr;
 
-use bevy::{input::keyboard::KeyboardInput, prelude::*};
+use bevy::{input::keyboard::KeyboardInput, picking::hover::Hovered, prelude::*};
 use bevy_replicon::prelude::*;
 
 use crate::{
     avatar::{Aura, Avatar, color, name, report_missing},
     clock::{BLACKOUT, Clock, Phase, font, title},
+    guide::{FADED, RED, WOOD, ink, paper},
     net::{Mode, News, You, connect, lan_address},
     player::Watching,
     round::{CHOICE_END, Role, Round, SLOTS, Stage, VOTE_TIME, Wish},
@@ -17,6 +18,12 @@ use crate::{
 
 /// Nền sau chữ, để đọc được cả trên trời sáng.
 const ROW: Color = Color::srgba(0.0, 0.0, 0.0, 0.55);
+/// Nền danh sách người chơi, đủ đặc để mái ngói sáng phía sau không làm chìm chữ.
+const BOARD: Color = Color::srgba(0.09, 0.055, 0.035, 0.96);
+/// Chữ của người đã chết trên nền đó.
+const DEAD: Color = Color::srgb(0.72, 0.68, 0.61);
+/// Dòng của người mình đang bỏ phiếu.
+const CHOSEN: Color = Color::srgb(0.42, 0.24, 0.03);
 const NEWS_TIME: f32 = 9.0;
 const NEWS_LINES: usize = 7;
 const PARCHMENT: Color = Color::srgb(0.93, 0.87, 0.74);
@@ -25,8 +32,9 @@ const GOLD: Color = Color::srgb(0.9, 0.72, 0.36);
 
 #[derive(Component)]
 pub struct Menu;
-#[derive(Component, Clone, Copy, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 enum Item {
+    #[default]
     Solo,
     Wish,
     Host,
@@ -34,6 +42,17 @@ enum Item {
     Guide,
     Settings,
 }
+const ITEMS: [Item; 6] = [
+    Item::Solo,
+    Item::Wish,
+    Item::Host,
+    Item::Join,
+    Item::Guide,
+    Item::Settings,
+];
+/// Mục đang chọn bằng bàn phím.
+#[derive(Resource, Default)]
+struct Picked(Item);
 /// Chỗ của logo.
 #[derive(Component)]
 struct Title;
@@ -82,6 +101,9 @@ struct Banner;
 /// Lá phiếu của chính mình, ngay dưới `Banner`.
 #[derive(Component)]
 struct Ballot;
+/// Bảng danh sách người chơi.
+#[derive(Component)]
+struct Board;
 #[derive(Component)]
 struct Row(u8);
 
@@ -110,6 +132,7 @@ struct Fonts {
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Address>()
+        .init_resource::<Picked>()
         .init_resource::<Lines>()
         .insert_resource(Lan(lan_address()))
         .add_systems(Startup, setup)
@@ -135,7 +158,7 @@ pub fn plugin(app: &mut App) {
             (show_veil, show_status, show_hints, show_rows, show_banner)
                 .run_if(|mode: Res<Mode>| *mode != Mode::Menu),
         )
-        .add_systems(Update, show_news)
+        .add_systems(Update, (show_news, light_buttons))
         // Bóng đổ để chữ đọc được trên cả trời sáng lẫn tường tối.
         .add_observer(|text: On<Add<Text>>, mut commands: Commands| {
             commands.entity(text.entity).insert_if_new(TextShadow {
@@ -191,14 +214,36 @@ fn corner(node: Node) -> Node {
 /// Nút bấm dùng chung cho menu và bảng cài đặt.
 pub fn button() -> impl Bundle {
     (
+        Hovered::default(),
         Node {
-            width: px(520),
-            padding: UiRect::axes(px(20), px(12)),
+            width: px(340),
+            padding: UiRect::axes(px(14), px(5)),
+            border: UiRect::all(px(2)),
+            border_radius: BorderRadius::all(px(4)),
             justify_content: JustifyContent::Center,
             ..default()
         },
-        BackgroundColor(Color::srgba(0.25, 0.12, 0.1, 0.9)),
+        BorderColor::all(WOOD),
+        BackgroundColor(WOOD),
     )
+}
+
+/// Rê chuột thì nền sáng lên; đang chọn bằng bàn phím thì có viền vàng.
+fn light_buttons(
+    picked: Res<Picked>,
+    mut buttons: Query<(
+        &Hovered,
+        Option<&Item>,
+        &mut BackgroundColor,
+        &mut BorderColor,
+    )>,
+) {
+    for (hovered, item, mut back, mut edge) in &mut buttons {
+        let wood = if hovered.get() { CHOSEN } else { WOOD };
+        let rim = if item == Some(&picked.0) { GOLD } else { wood };
+        back.set_if_neq(BackgroundColor(wood));
+        edge.set_if_neq(BorderColor::all(rim));
+    }
 }
 
 fn hint_row(special: bool) -> impl Bundle {
@@ -348,24 +393,48 @@ fn setup(mut commands: Commands) {
             row.spawn(side(px(360)));
         });
     commands
-        .spawn(corner(Node {
-            top: px(16),
-            right: px(20),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::End,
-            ..default()
-        }))
+        .spawn((
+            Board,
+            corner(Node {
+                top: px(10),
+                right: px(20),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(px(10), px(5)),
+                border_radius: BorderRadius::all(px(4)),
+                ..default()
+            }),
+            BackgroundColor(BOARD),
+            // Chưa vào ván thì chưa có gì để ghi.
+            Visibility::Hidden,
+        ))
         .with_children(|list| {
             for slot in 0..SLOTS {
-                list.spawn((
-                    Row(slot),
-                    Text::default(),
-                    font(18.0),
-                    TextColor(row_color(slot)),
-                    BackgroundColor(ROW),
-                    // Chưa vào ván thì dòng trống vẫn hiện nền thành một vạch đen.
-                    Visibility::Hidden,
-                ));
+                list.spawn(Node {
+                    align_items: AlignItems::Center,
+                    column_gap: px(8),
+                    ..default()
+                })
+                .with_children(|row| {
+                    // Màu áo nằm ở ô vuông; chữ luôn sáng màu để ô nào cũng đọc được.
+                    row.spawn((
+                        Node {
+                            width: px(13),
+                            height: px(13),
+                            border: UiRect::all(px(1)),
+                            border_radius: BorderRadius::all(px(3)),
+                            ..default()
+                        },
+                        BorderColor::all(PARCHMENT),
+                        BackgroundColor(color(slot)),
+                    ));
+                    row.spawn((
+                        Row(slot),
+                        Text::default(),
+                        font(18.0),
+                        TextColor(PARCHMENT),
+                        BackgroundColor(Color::NONE),
+                    ));
+                });
             }
         });
 
@@ -376,38 +445,39 @@ fn setup(mut commands: Commands) {
                 width: percent(100),
                 height: percent(100),
                 flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
+                // Nép sang trái để chừa ngôi làng.
+                align_items: AlignItems::Start,
                 justify_content: JustifyContent::Center,
-                row_gap: px(14),
+                padding: UiRect::left(px(56)),
+                row_gap: px(18),
                 ..default()
             }),
-            BackgroundColor(Color::srgba(0.02, 0.02, 0.06, 0.6)),
         ))
         .with_children(|menu| {
             menu.spawn((Title, Node::default()))
                 .with_child((Text::new("Ma Sói"), title(96.0)));
-            for item in [
-                Item::Solo,
-                Item::Wish,
-                Item::Host,
-                Item::Join,
-                Item::Guide,
-                Item::Settings,
-            ] {
-                menu.spawn((item, button()))
-                    .with_child((Text::default(), font(24.0)))
-                    .observe(move |_: On<PointerClick>, mut commands: Commands| {
-                        commands.queue(move |world: &mut World| choose(world, item));
-                    });
-            }
-            menu.spawn((Notice, Text::default(), font(18.0)));
-            menu.spawn((
-                Text::new(
+            menu.spawn(paper(Node {
+                width: px(390),
+                padding: UiRect::axes(px(20), px(14)),
+                row_gap: px(7),
+                ..default()
+            }))
+            .with_children(|page| {
+                for item in ITEMS {
+                    page.spawn((item, button()))
+                        .with_child((Text::default(), font(21.0), TextColor(PARCHMENT)))
+                        .observe(move |_: On<PointerClick>, mut commands: Commands| {
+                            commands.queue(move |world: &mut World| choose(world, item));
+                        });
+                }
+                page.spawn((Notice, ink("", font(17.0), RED)));
+                for line in [
+                    "Mũi tên lên, xuống: chọn · Enter: bấm",
                     "16+ · Có máu và yếu tố kinh dị (tự đánh giá, không phải nhãn chính thức)",
-                ),
-                font(16.0),
-                TextColor(PARCHMENT),
-            ));
+                ] {
+                    page.spawn(ink(line, font(15.0), FADED));
+                }
+            });
         });
 }
 
@@ -471,25 +541,34 @@ fn notice(world: &mut World, text: String) {
     }
 }
 
-fn type_address(mut keys: MessageReader<KeyboardInput>, mut address: ResMut<Address>) {
+fn type_address(
+    mut keys: MessageReader<KeyboardInput>,
+    mut address: ResMut<Address>,
+    mut picked: ResMut<Picked>,
+) {
     for key in keys.read().filter(|key| key.state.is_pressed()) {
         if key.key_code == KeyCode::Backspace {
             address.0.pop();
         } else if let Some(text) = &key.text {
             let allowed = text.chars().filter(|c| c.is_ascii_digit() || *c == '.');
-            address.0.extend(allowed);
+            let allowed: String = allowed.collect();
+            if !allowed.is_empty() {
+                picked.0 = Item::Join;
+            }
+            address.0 += &allowed;
             address.0.truncate(15);
         }
     }
 }
 
-fn menu_keys(keys: Res<ButtonInput<KeyCode>>, address: Res<Address>, mut commands: Commands) {
+fn menu_keys(keys: Res<ButtonInput<KeyCode>>, mut picked: ResMut<Picked>, mut commands: Commands) {
+    let step = |key, step| if keys.just_pressed(key) { step } else { 0 };
+    let steps = step(KeyCode::ArrowDown, 1) + step(KeyCode::ArrowUp, ITEMS.len() - 1);
+    if steps > 0 {
+        picked.0 = ITEMS[(picked.0 as usize + steps) % ITEMS.len()];
+    }
     if keys.just_pressed(KeyCode::Enter) {
-        let item = if address.0.is_empty() {
-            Item::Solo
-        } else {
-            Item::Join
-        };
+        let item = picked.0;
         commands.queue(move |world: &mut World| choose(world, item));
     }
 }
@@ -502,14 +581,14 @@ fn label_menu(
 ) {
     for (item, children) in &items {
         let label = match item {
-            Item::Solo => "Chơi một mình (Enter)".into(),
+            Item::Solo => "Chơi một mình".into(),
             Item::Wish => format!(
                 "Vai khi chơi một mình: {}",
                 wish.0.map_or("Ngẫu nhiên", Role::name)
             ),
             Item::Host => "Mở phòng cho bạn bè".into(),
             Item::Join if address.0.is_empty() => "Vào phòng: gõ địa chỉ IP".into(),
-            Item::Join => format!("Vào phòng: {} (Enter)", address.0),
+            Item::Join => format!("Vào phòng: {}", address.0),
             Item::Guide => "Hướng dẫn chơi".into(),
             Item::Settings => "Cài đặt (Esc)".into(),
         };
@@ -795,27 +874,18 @@ fn my_vote(you: &You, round: &Round, clock: &Clock) -> Option<u8> {
     you.vote.filter(|_| playing)
 }
 
-fn row_color(slot: u8) -> Color {
-    color(slot).lighter(0.25)
-}
-
 fn show_rows(
     clock: Res<Clock>,
     you: Res<You>,
     round: Option<Single<&Round>>,
     avatars: Query<&Avatar>,
-    mut rows: Query<(
-        &Row,
-        &mut Text,
-        &mut TextColor,
-        &mut Visibility,
-        &mut BackgroundColor,
-    )>,
+    mut board: Single<&mut Visibility, With<Board>>,
+    mut rows: Query<(&Row, &mut Text, &mut TextColor, &mut BackgroundColor)>,
 ) {
     let Some(round) = round else { return };
     let mine = my_vote(&you, &round, &clock);
-    for (row, mut text, mut paint, mut visibility, mut background) in &mut rows {
-        visibility.set_if_neq(Visibility::Inherited);
+    board.set_if_neq(Visibility::Inherited);
+    for (row, mut text, mut paint, mut background) in &mut rows {
         let slot = row.0;
         let mut line = format!("{} {}", slot + 1, name(slot));
         if you.slot == Some(slot) {
@@ -835,7 +905,8 @@ fn show_rows(
                 " · không phải sói"
             };
         }
-        if !avatars.iter().any(|avatar| avatar.0 == slot) {
+        let dead = !avatars.iter().any(|avatar| avatar.0 == slot);
+        if dead {
             line += " · đã chết";
         } else if round.wanted == Some(slot) {
             line += " · TRUY NÃ";
@@ -849,9 +920,13 @@ fn show_rows(
             line += " · bạn bầu";
         }
         let (ink, back) = if mine == Some(slot) {
-            (Color::WHITE, Color::srgb(0.42, 0.24, 0.03))
+            (Color::WHITE, CHOSEN)
+        } else if dead {
+            (DEAD, Color::NONE)
+        } else if round.wanted == Some(slot) {
+            (GOLD, Color::NONE)
         } else {
-            (row_color(slot), ROW)
+            (PARCHMENT, Color::NONE)
         };
         paint.set_if_neq(TextColor(ink));
         background.set_if_neq(BackgroundColor(back));
@@ -999,6 +1074,61 @@ mod tests {
             .into_iter()
             .filter(|&key| hint(key, &Mode::Host, you, round, &Clock(at), beside_well).is_some())
             .collect()
+    }
+
+    /// Độ tương phản theo WCAG.
+    fn contrast(ink: Color, back: Color) -> f32 {
+        let [a, b] = [ink, back].map(|color| color.luminance() + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn player_list_is_readable_over_any_background() {
+        let over = |behind: Color| behind.mix(&BOARD.with_alpha(1.0), BOARD.alpha());
+        for back in [over(Color::WHITE), over(Color::BLACK)] {
+            for ink in [PARCHMENT, GOLD, DEAD] {
+                let ratio = contrast(ink, back);
+                assert!(ratio >= 4.5, "{ink:?} trên {back:?}: {ratio}");
+            }
+        }
+        for button in [WOOD, CHOSEN] {
+            assert!(contrast(PARCHMENT, button) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn arrows_walk_the_menu_and_typing_an_address_picks_join() {
+        let mut app = App::new();
+        app.init_resource::<Picked>()
+            .init_resource::<Address>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<KeyboardInput>()
+            .add_systems(Update, (type_address, menu_keys).chain());
+        let mut press = |key| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(key);
+            app.update();
+            app.world().resource::<Picked>().0
+        };
+        assert_eq!(press(KeyCode::ArrowUp), Item::Settings);
+        assert_eq!(press(KeyCode::ArrowDown), Item::Solo);
+        assert_eq!(press(KeyCode::ArrowDown), Item::Wish);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        for (text, expected) in [("x", Item::Wish), ("1", Item::Join)] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: KeyCode::Digit1,
+                logical_key: bevy::input::keyboard::Key::Character(text.into()),
+                state: bevy::input::ButtonState::Pressed,
+                text: Some(text.into()),
+                repeat: false,
+                window: Entity::PLACEHOLDER,
+            });
+            app.update();
+            assert_eq!(app.world().resource::<Picked>().0, expected);
+        }
     }
 
     #[test]

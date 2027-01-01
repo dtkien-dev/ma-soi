@@ -41,7 +41,10 @@ village.glb
 
 Changes: parts combined, polygons reduced, textures resized and recoloured, clips retargeted
 and trimmed, wolf rescaled to half size.
-In nature.glb: leaf cards thinned out, vertex colours replaced, stones flattened, textures recoloured.
+In wolf.glb: surface subdivided and smoothed; fur tufts, fangs, claws and vertex colours were made
+for this game by a script.
+In nature.glb: grass clumps rebuilt by a script (they still use the pack's grass texture), leaf cards
+thinned out, vertex colours replaced, stones flattened, textures recoloured.
 In village.glb: props resized and merged per house, stall side curtains removed, walls and door
 resized, windows shuttered, well retextured and lidded, textures recoloured.
 

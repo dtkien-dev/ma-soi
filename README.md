@@ -48,7 +48,7 @@ Chưa có bản cho trình duyệt và điện thoại.
 
 ## Chơi
 
-- **Một mình:** chọn vai hoặc để ngẫu nhiên, rồi bấm Enter.
+- **Một mình:** chọn vai hoặc để ngẫu nhiên, rồi bấm Enter. Menu dùng được cả chuột lẫn phím mũi tên lên, xuống.
 - **Cùng bạn bè:** một người chọn "Mở phòng" và đọc địa chỉ IP trên màn hình; người khác gõ địa chỉ
   đó ở menu rồi bấm Enter. Mọi người phải cùng mạng LAN và cùng phiên bản game. Muốn chơi qua
   Internet, chủ phòng phải mở cổng UDP 7777. Nên gọi thoại vì game chưa có khung chat.
@@ -146,7 +146,7 @@ ván chơi, `combat.rs` là đòn đánh và tuyệt chiêu, `bots.rs` là bot, 
 `settings.rs` là cài đặt, `guide.rs` là hướng dẫn chơi, `avatar.rs` là nhân vật và hoạt ảnh,
 `blood.rs` là hình vết máu.
 
-Mô hình nhân vật, nhà cửa, đồ vật và cây cỏ nằm trong `assets/`, do Quaternius và Kay Lousberg (bia mộ) làm, giấy phép CC0; hai font chữ theo
+Mô hình nhân vật, nhà cửa, đồ vật và cây cỏ nằm trong `assets/`, do Quaternius và Kay Lousberg (bia mộ) làm, giấy phép CC0 (lông sói, cỏ và lửa do script của game tạo thêm); hai font chữ theo
 giấy phép OFL (xem `assets/LICENSES.txt`).
 Thư mục này phải nằm cạnh file chạy.
 

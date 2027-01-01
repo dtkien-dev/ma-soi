@@ -269,7 +269,9 @@ fn light_torches(
         } else {
             0.0
         };
-        flame.scale = Vec3::new(1.0 - flicker, 1.0 + flicker * 2.0, 1.0 - flicker);
+        // Hẹp hơn nữa thì giỏ sắt lòi ra khỏi lửa.
+        let wide = 1.0 - flicker / 2.0;
+        flame.scale = Vec3::new(wide, 1.0 + flicker * 2.0, wide);
         flame.rotation = Quat::from_rotation_y((beat * 0.37).sin());
     }
 }

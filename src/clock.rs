@@ -167,7 +167,8 @@ pub fn title(size: f32) -> TextFont {
 
 /// Bán kính vòm trời, xa hơn mép đất.
 const SKY: f32 = 900.0;
-const STARS: u32 = 800;
+const STARS: u32 = 1100;
+const STAR_SIDES: u32 = 6;
 /// Bán kính mặt trăng (độ).
 const MOON: f32 = 5.4;
 /// Đồi xa: bán kính và chiều cao (m).
@@ -249,14 +250,23 @@ fn stars() -> Mesh {
         let height = random(seed + 0.3);
         let around = Quat::from_rotation_y(random(seed * 1.7 + 5.1) * TAU);
         let turn = around * Quat::from_rotation_x(-height.asin());
-        // Bình phương để đa số là sao mờ, chỉ vài ngôi sáng hẳn.
-        let bright = random(seed * 2.3 + 9.7).powi(2);
-        let size = 1.0 + 1.8 * bright;
-        for corner in [Vec2::NEG_X, Vec2::NEG_Y, Vec2::X, Vec2::Y] {
-            points.push(turn * (corner * size).extend(SKY));
-            colors.push([1.0, 1.0, 1.0, 0.25 + 0.75 * bright]);
+        // Lũy thừa để đa số là sao mờ, chỉ vài ngôi sáng hẳn.
+        let bright = random(seed * 2.3 + 9.7).powi(4);
+        let size = 1.5 + 2.6 * bright;
+        // Từ ngả vàng tới ngả xanh.
+        let tint = random(seed * 3.3 + 2.9);
+        let (red, blue) = (1.0 - 0.25 * tint, 0.75 + 0.25 * tint);
+        // Sáng ở tâm, tan dần ra mép nên trông tròn và mềm.
+        let center = points.len() as u32;
+        points.push(turn * Vec3::Z * SKY);
+        colors.push([red, 0.93, blue, 0.45 + 0.55 * bright]);
+        for side in 0..STAR_SIDES {
+            let corner = Vec2::from_angle(side as f32 * TAU / STAR_SIDES as f32) * size;
+            points.push(turn * corner.extend(SKY));
+            colors.push([red, 0.93, blue, 0.0]);
+            let next = (side + 1) % STAR_SIDES;
+            indices.extend([center, center + 1 + side, center + 1 + next]);
         }
-        indices.extend([0, 1, 2, 0, 2, 3].map(|corner| i * 4 + corner));
     }
     sky_mesh(points, colors, indices)
 }
