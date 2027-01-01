@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 
 use bevy::{
     clipboard::Clipboard, input::keyboard::KeyboardInput, picking::hover::Hovered, prelude::*,
+    text::FontCx,
 };
 use bevy_replicon::prelude::*;
 use bevy_replicon_renet::netcode::{NetcodeClientTransport, NetcodeDisconnectReason};
@@ -196,7 +197,14 @@ pub fn plugin(app: &mut App) {
         });
 }
 
-fn load_fonts(server: Res<AssetServer>, mut commands: Commands) {
+fn load_fonts(server: Res<AssetServer>, fonts: Option<ResMut<FontCx>>, mut commands: Commands) {
+    // Bevy quên font hệ thống sau mỗi khung hình: mỗi lần dòng máu đổi là nạp lại font có ♥ như font
+    // mới, kèm một ảnh chữ 1 MB không bao giờ được trả. Một chữ ♥ ẩn giữ font đó để bộ nhớ đệm chung
+    // tìm lại được.
+    commands.spawn((Text::new("♥"), font(20.0), Visibility::Hidden));
+    if let Some(mut fonts) = fonts {
+        fonts.source_cache.make_shared();
+    }
     commands.insert_resource(Fonts {
         _loaded: ["AlegreyaSans-Medium.ttf", "GrenzeGotisch.ttf"]
             .map(|file| server.load(format!("fonts/{file}"))),
@@ -592,7 +600,9 @@ fn type_address(
     mut clipboard: Option<ResMut<Clipboard>>,
     mut address: ResMut<Address>,
     mut picked: ResMut<Picked>,
+    mut notices: Query<&mut Text, With<Notice>>,
 ) {
+    let before = address.0.clone();
     let command = keys.any_pressed([
         KeyCode::ControlLeft,
         KeyCode::ControlRight,
@@ -615,6 +625,12 @@ fn type_address(
             if address.0.len() > before {
                 picked.0 = Item::Join;
             }
+        }
+    }
+    // Lời chê mã cũ không còn đúng với thứ vừa sửa.
+    if address.0 != before {
+        for mut notice in &mut notices {
+            notice.0.clear();
         }
     }
 }
@@ -1203,6 +1219,7 @@ mod tests {
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<KeyboardInput>()
             .add_systems(Update, (type_address, menu_keys).chain());
+        let notice = app.world_mut().spawn((Notice, Text::new("Mã sai"))).id();
         let mut press = |key| {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keys.reset_all();
@@ -1227,7 +1244,70 @@ mod tests {
             });
             app.update();
             assert_eq!(app.world().resource::<Picked>().0, expected);
+            let warned = !app.world().get::<Text>(notice).unwrap().0.is_empty();
+            assert_eq!(
+                warned,
+                expected != Item::Join,
+                "sửa địa chỉ thì thôi báo lỗi"
+            );
         }
+        // Ctrl+V là dán, không được gõ thêm chữ v.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ControlLeft);
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::KeyV,
+            logical_key: bevy::input::keyboard::Key::Character("v".into()),
+            state: bevy::input::ButtonState::Pressed,
+            text: Some("v".into()),
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert_eq!(app.world().resource::<Address>().0, "1");
+    }
+
+    #[test]
+    fn rewriting_the_hearts_does_not_load_their_font_again() {
+        let mut app = App::new();
+        let no_gpu = bevy::render::settings::WgpuSettings {
+            backends: None,
+            ..default()
+        };
+        app.add_plugins(
+            DefaultPlugins
+                .set(bevy::render::RenderPlugin {
+                    render_creation: no_gpu.into(),
+                    ..default()
+                })
+                .disable::<bevy::winit::WinitPlugin>()
+                .disable::<bevy::audio::AudioPlugin>()
+                .disable::<bevy::log::LogPlugin>(),
+        )
+        .add_systems(Startup, load_fonts);
+        app.finish();
+        app.cleanup();
+        app.world_mut().spawn(Camera2d);
+        let status = app.world_mut().spawn((Text::default(), font(20.0))).id();
+        let mut sheets = Vec::new();
+        for health in [5, 4, 3, 2] {
+            app.world_mut().get_mut::<Text>(status).unwrap().0 = "♥".repeat(health);
+            // Đủ lâu để Bevy kịp quên font.
+            for _ in 0..5 {
+                app.update();
+            }
+            sheets.push(app.world().resource::<bevy::text::FontAtlasSet>().len());
+        }
+        assert!(sheets[0] > 0, "chữ phải được vẽ thật");
+        assert_eq!(sheets[0], sheets[3], "{sheets:?}");
+    }
+
+    #[test]
+    fn a_copied_code_survives_spaces_and_capitals() {
+        let code = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let mut address = Address::default();
+        address.add(&format!("  {}\r\n", code.to_string().to_uppercase()));
+        assert_eq!(address.0.parse(), Ok(Room::Code(code)));
     }
 
     #[test]
