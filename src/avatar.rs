@@ -230,8 +230,9 @@ const COLORS: [(&str, Color); SLOTS as usize] = [
     ("Trắng", Color::srgb(0.93, 0.93, 0.93)),
 ];
 
+/// Số ghế có thể do chủ phòng gửi bậy, không được làm sập máy khách.
 pub fn name(slot: u8) -> &'static str {
-    COLORS[slot as usize].0
+    COLORS.get(slot as usize).map_or("?", |look| look.0)
 }
 
 pub fn color(slot: u8) -> Color {
@@ -405,7 +406,9 @@ fn publish(mut avatars: Query<(&Transform, &mut Pose), With<Avatar>>) {
 // khi chơi qua Internet trễ trên khoảng 100 ms thì cần prediction (ví dụ `lightyear`).
 fn glide(time: Res<Time>, mut avatars: Query<(&Pose, &mut Transform), With<Gait>>) {
     let blend = 1.0 - (-18.0 * time.delta_secs()).exp();
-    for (pose, mut body) in &mut avatars {
+    // Chỗ đứng NaN làm sập phép dò tường của camera.
+    let finite = |pose: &Pose| pose.at.is_finite() && pose.yaw.is_finite();
+    for (pose, mut body) in avatars.iter_mut().filter(|(pose, _)| finite(pose)) {
         let facing = Quat::from_rotation_y(pose.yaw);
         if body.translation.distance(pose.at) > 3.0 {
             body.translation = pose.at;

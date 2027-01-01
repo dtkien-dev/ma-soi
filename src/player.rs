@@ -9,7 +9,7 @@ use bevy::{
 };
 
 use crate::{
-    avatar::{Avatar, Layer},
+    avatar::{Avatar, Layer, Pose},
     houses::Hinge,
     net::{Input, Mode, Order, Server, You},
     round::SLOTS,
@@ -226,7 +226,8 @@ fn follow(
     watching: Res<Watching>,
     doors: Query<(Entity, &Door)>,
     hinges: Query<&Hinge>,
-    mut avatars: Query<(&Avatar, &Transform, &mut Visibility)>,
+    // Người đang bị giấu thì không có `Pose`: camera đứng yên chờ.
+    mut avatars: Query<(&Avatar, &Transform, &mut Visibility), With<Pose>>,
     mut camera: Single<(&OrbitCamera, &mut Transform), Without<Avatar>>,
 ) {
     let (orbit, transform) = &mut *camera;
