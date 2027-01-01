@@ -2,7 +2,8 @@
 //! người mà người chơi ở đó nhìn thấy được.
 //!
 //! Sói hay người ở xa thì đi qua một cái bóng không tên (`Shade`); nhân vật có tên (`Avatar`) vẫn ở trên
-//! máy khách nhưng trống chỗ đứng, sói và dân như nhau. Người chết được thấy hết như trước giờ.
+//! máy khách nhưng trống chỗ đứng, sói và dân như nhau. Người chết được thấy hết như trước giờ. Người chưa
+//! có chỗ trong ván thì chỉ thấy bóng, vì đó có thể là máy thứ hai của một người đang chơi.
 
 use std::f32::consts::FRAC_PI_4;
 
@@ -17,7 +18,7 @@ use bevy_replicon::{
 };
 
 use crate::{
-    avatar::{Aura, Avatar, Blood, Form, Layer, Pose, Shade},
+    avatar::{Aura, Avatar, Blood, Corpse, Form, Layer, Pose, Shade},
     clock::Clock,
     houses::Hinge,
     net::Server,
@@ -111,6 +112,7 @@ fn hide(
     avatars: Query<(Entity, &Pose, &Form, &Aura, &Role, Option<&Human>), With<Avatar>>,
     mut bodies: Query<(&mut Pose, &mut Form, &mut Aura), (With<Shade>, Without<Avatar>)>,
     drops: Query<(Entity, &Pose, Ref<Blood>), Without<Shade>>,
+    fallen: Query<&Human, With<Corpse>>,
     mut clients: Query<(Entity, &mut ClientVisibility, Ref<AuthorizedClient>)>,
     mut shades: ResMut<Shades>,
     mut commands: Commands,
@@ -169,6 +171,9 @@ fn hide(
         let viewer = avatars
             .iter()
             .find(|(.., human)| human.is_some_and(|human| human.0 == ClientId::Client(client)));
+        let dead = fallen
+            .iter()
+            .any(|human| human.0 == ClientId::Client(client));
         let my_turn = i == *turn || joined.is_added();
         for (drop, pose, blood) in &drops {
             // Đã thấy một lần thì giữ luôn: vết máu không chạy đi đâu.
@@ -177,7 +182,7 @@ fn hide(
             } else if !my_turn || !seen.get(drop).contains(mark.0) {
                 continue;
             }
-            let visible = viewer.is_none_or(|(_, me, ..)| {
+            let visible = viewer.map_or(dead, |(_, me, ..)| {
                 me.at.distance(pose.at) < NAMED && sees(&physics, &walls, me.at, pose.at)
             });
             if visible {
@@ -194,11 +199,11 @@ fn hide(
             continue;
         }
         for (avatar, pose, form, _, role, _) in &avatars {
-            let known = viewer.is_none_or(|(me, _, _, _, mine, _)| {
+            let known = viewer.map_or(dead, |(me, _, _, _, mine, _)| {
                 me == avatar || (*mine == Role::Wolf && *role == Role::Wolf)
             });
             let was_named = !seen.get(avatar).contains(body.0);
-            let (mut in_sight, mut near) = (false, false);
+            let (mut in_sight, mut near) = (viewer.is_none() && !moving, false);
             if let Some((_, me, ..)) = viewer.filter(|_| !known && !moving) {
                 let last = until.entry((client, avatar)).or_default();
                 if sees(&physics, &walls, me.at, pose.at) {

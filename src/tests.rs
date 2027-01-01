@@ -26,7 +26,7 @@ use bevy::{
 use bevy_replicon::{prelude::*, test_app::ServerTestAppExt};
 
 use crate::{
-    avatar::{Avatar, Blood, Corpse, Form, Pose, Shade},
+    avatar::{Aura, Avatar, Blood, Corpse, Form, Pose, Shade},
     blood::Stain,
     bots::Bot,
     chat::{Chat, Crowd, Say},
@@ -3424,7 +3424,7 @@ fn a_guest_sees_a_wolf_but_is_never_told_who_it_is() {
 
     // Thành phần của những ghế bị giấu phải giống hệt nhau, dù là sói hay dân.
     let world = network.client.world();
-    let mut avatars = world.query::<(&Avatar, Has<Pose>, Has<Form>, Has<crate::avatar::Aura>)>();
+    let mut avatars = world.query::<(&Avatar, Has<Pose>, Has<Form>, Has<Aura>)>();
     for (avatar, pose, form, aura) in avatars.iter(world) {
         if slots[1..].contains(&avatar.0) {
             assert_eq!([pose, form, aura], [false; 3], "ghế {}", avatar.0);
@@ -3499,6 +3499,65 @@ fn names_and_shades_never_share_a_place_during_the_blackout() {
             then = now;
         }
     }
+}
+
+/// Quầng hiệu triệu còn sáng sau màn đen thì so người có quầng ban ngày với con sói có quầng ban đêm là ra.
+#[test]
+fn a_rally_never_outlasts_the_blackout() {
+    for start in [BLACKOUT, DAWN] {
+        let (mut network, [knight, _, _, wolf, _]) = night_scene();
+        let status = Status::new(Role::Knight);
+        let mut knight_body = network.host.world().entity_mut(knight);
+        knight_body.insert((Role::Knight, status));
+        network.host.set_clock(start - 1.0);
+        network.host.place(knight, Vec2::new(-6.0, 5.0));
+        network.host.place(wolf, Vec2::new(-4.0, 5.0));
+        network.run(0.2);
+        let rallied = |network: &mut Network| {
+            let world = network.client.world();
+            let mut auras = world.query::<&Aura>();
+            auras
+                .iter(world)
+                .filter(|aura| **aura == Aura::Rally)
+                .count()
+        };
+        network
+            .host
+            .world()
+            .get_mut::<Intent>(knight)
+            .unwrap()
+            .skill = Some(0.0);
+        network.run(0.2);
+        assert!(rallied(&mut network) >= 2, "giây {start}");
+        network.run(2.0);
+        assert_eq!(rallied(&mut network), 0, "giây {start}");
+        assert_eq!(network.host.get::<Status>(wolf).rally, 0.0);
+    }
+}
+
+/// Máy thứ hai của một người đang chơi cũng vào xem được, nên người xem không được biết hơn người chơi.
+#[test]
+fn a_spectator_sees_nobody_by_name_at_night() {
+    let [mut host, client] =
+        [Mode::Host, Mode::Join(Room::Lan(Ipv4Addr::LOCALHOST))].map(Game::new);
+    host.run(0.5);
+    host.order(Order::Ready);
+    // Không còn bot nào để nhường ghế.
+    host.freeze_bots();
+    host.set_clock(NIGHT);
+    let mut network = Network::connect(host, client);
+    assert_eq!(network.you().slot, None);
+    let (named, shades) = known(&mut network.client);
+    assert!(named.is_empty(), "{named:?}");
+    assert_eq!(shades.len(), SLOTS as usize);
+    let wolf = network.host.alive(wolf)[0];
+    network.host.world().get_mut::<Status>(wolf).unwrap().bloody = 1.0;
+    network.run(1.5);
+    assert!(!network.host.blood().is_empty() && network.client.blood().is_empty());
+
+    network.host.set_clock(DAWN + 5.0);
+    network.run(0.3);
+    assert_eq!(known(&mut network.client).0.len(), SLOTS as usize);
 }
 
 #[test]
@@ -3837,6 +3896,39 @@ fn guest_leaving_is_replaced_by_a_bot() {
     assert_eq!(host.round().stage, Stage::Playing);
 }
 
+/// Ra rồi vào lại không được xem thêm vai của bot, cũng không được sống lại.
+#[test]
+fn coming_back_gives_the_same_seat_dead_or_alive() {
+    let mut network = Network::new();
+    network.host.world().write_message(Order::Ready);
+    network.run(0.3);
+    let before = network.you();
+    let back = |network: Network| {
+        let Network {
+            mut host,
+            mut client,
+        } = network;
+        host.app.disconnect_client(&mut client.app);
+        host.run(0.1);
+        Network::connect(host, Game::new(Mode::Join(Room::Lan(Ipv4Addr::LOCALHOST))))
+    };
+    for _ in 0..4 {
+        network = back(network);
+        let now = network.you();
+        assert_eq!((now.slot, now.role), (before.slot, before.role));
+    }
+    let guest = network.guest();
+    network.host.die(guest);
+    network.run(0.1);
+    for _ in 0..2 {
+        network = back(network);
+        assert_eq!(network.you().slot, None);
+    }
+    network.host.revive(before.slot.unwrap());
+    network.run(0.3);
+    assert_eq!(network.you().slot, before.slot);
+}
+
 #[test]
 fn a_newcomer_casts_their_own_vote_and_leaves_it_to_the_bot() {
     let [mut host, client] =
@@ -3884,6 +3976,42 @@ fn garbage_input_from_the_network_is_ignored() {
     }
     game.run(0.5);
     assert!(game.at(me).distance(Vec2::new(8.0, 8.0)) < 1.0);
+}
+
+#[test]
+fn a_hostile_host_never_crashes_a_guest() {
+    let mut network = two_villagers();
+    network.host.set_clock(DUSK + 1.0);
+    network.run(0.2);
+    let client = &mut network.client;
+    let world = client.world();
+    world.write_message(Chat {
+        from: Some(200),
+        crowd: Crowd::Village,
+        text: "x".into(),
+    });
+    for mut pose in world.query::<&mut Pose>().iter_mut(world) {
+        pose.at = Vec3::NAN;
+    }
+    client.run(0.1);
+    for clock in [f32::NAN, f32::INFINITY, 1e30, -1e30] {
+        client.set_round(|round| {
+            round.clock = clock;
+            round.wanted = Some(200);
+        });
+    }
+    client.set_round(|round| {
+        round.wanted = None;
+        round.tied = vec![200; 2];
+    });
+    client.world().write_message(You {
+        slot: Some(200),
+        role: Some(Role::Wolf),
+        pack: vec![200, 201],
+        vote: Some(200),
+        ..default()
+    });
+    client.run(0.1);
 }
 
 /// Mỗi nhân vật còn sống: ghế, dạng, file mô hình và số thực thể con.
@@ -4080,6 +4208,13 @@ fn corpses_fall_once_and_already_lie_down_for_latecomers() {
     let falling = corpse_clip_time(&mut network.client);
     assert!((0.1..1.0).contains(&falling), "phải thấy ngã: {falling}");
 
+    // Người vào sau thay một bot đứng cạnh đó.
+    let mut seats = network.host.alive(|_| true).into_iter();
+    let seat = seats.find(|&body| network.host.app.world().get::<Human>(body).is_none());
+    let seat = seat.unwrap();
+    let slot = network.host.get::<Avatar>(seat).0;
+    network.host.world().entity_mut(seat).insert(Bot::new(slot));
+
     let Network { host, .. } = &mut network;
     let mut late = Game::build(Mode::Join(Room::Lan(Ipv4Addr::LOCALHOST)), true);
     late.wait_for_models();
@@ -4108,13 +4243,18 @@ fn chats(game: &mut Game) -> Vec<(Crowd, String)> {
         .collect()
 }
 
+fn say(text: &str, to: Crowd) -> Say {
+    let text = text.into();
+    Say { text, to }
+}
+
 /// Cả hai người cùng nói, rồi ai đọc được gì: (chủ phòng, khách).
 fn talk(network: &mut Network) -> [Vec<(Crowd, String)>; 2] {
     // Chờ hết giới hạn tốc độ gửi của lần trước.
     network.run(1.6);
     for (game, text) in [(&mut network.host, "chủ"), (&mut network.client, "khách")] {
         chats(game);
-        game.world().write_message(Say(text.into()));
+        game.world().write_message(say(text, Crowd::Village));
     }
     let mut heard = [vec![], vec![]];
     for _ in 0..6 {
@@ -4165,13 +4305,47 @@ fn chat_reaches_only_the_machines_allowed_to_read_it() {
 }
 
 #[test]
+fn words_meant_for_the_pack_or_the_dead_never_reach_the_village() {
+    let mut network = two_villagers();
+    // Tin gõ lúc đêm hoặc lúc còn chết, tới nơi thì trời đã sáng hoặc đã được cứu sống.
+    for to in [Crowd::Pack, Crowd::Dead] {
+        chats(&mut network.host);
+        network.client.world().write_message(say("cắn Đỏ", to));
+        network.run(0.1);
+        assert!(chats(&mut network.host).is_empty());
+        assert!(network.client.sees("Tin chưa gửi") && !network.host.sees("Tin chưa gửi"));
+    }
+
+    // Mở ô lúc đêm, trời sáng rồi mới bấm Enter.
+    let guest = network.guest();
+    network.host.world().entity_mut(guest).insert(Role::Wolf);
+    network.host.set_clock(DAWN - 1.0);
+    network.run(0.2);
+    network.client.tap(KeyCode::KeyC);
+    network.run(0.1);
+    assert!(network.client.sees("Chỉ nói với bầy sói"));
+    network.host.set_clock(DAWN + 5.0);
+    network.run(0.2);
+    assert!(network.client.sees("Chỉ nói với bầy sói"));
+    let world = network.client.world();
+    let mut entries = world.query::<&mut EditableText>();
+    let mut entry = entries.single_mut(world).unwrap();
+    entry.queue_edit(bevy::text::TextEdit::Insert("cắn Đỏ".into()));
+    network.run(0.1);
+    chats(&mut network.host);
+    network.client.tap(KeyCode::Enter);
+    network.run(0.1);
+    assert!(chats(&mut network.host).is_empty());
+}
+
+#[test]
 fn chat_floods_are_stopped_and_only_the_sender_is_told() {
     let mut network = two_villagers();
     for i in 0..10 {
         network
             .client
             .world()
-            .write_message(Say(format!("tin {i}")));
+            .write_message(say(&format!("tin {i}"), Crowd::Village));
     }
     chats(&mut network.host);
     let mut heard = vec![];
