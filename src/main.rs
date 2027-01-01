@@ -24,6 +24,7 @@ mod net;
 mod player;
 mod round;
 mod settings;
+mod sight;
 mod sound;
 #[cfg(test)]
 mod tests;
@@ -88,7 +89,7 @@ fn window_icon(
 fn game(app: &mut App) {
     app.add_plugins((
         PhysicsPlugins::default(),
-        (net::plugin, chat::plugin),
+        (net::plugin, chat::plugin, sight::plugin),
         (avatar::plugin, blood::plugin),
         clock::plugin,
         village::plugin,

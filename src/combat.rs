@@ -681,7 +681,7 @@ fn use_tools(
             let side = at.xz().normalize_or(Vec2::X) * WASH_SPOT;
             commands.spawn((
                 Replicated,
-                Blood,
+                Blood(clock.0),
                 Pose {
                     at: Vec3::new(side.x, 0.02, side.y),
                     yaw: at.x.atan2(at.z),
@@ -775,7 +775,7 @@ fn pass_time(
     let mut drip = |body: &Transform| {
         commands.spawn((
             Replicated,
-            Blood,
+            Blood(clock.0),
             Pose {
                 at: body.translation.with_y(0.02),
                 // Vệt chỉ theo hướng thân, chính là hướng sói đang chạy.

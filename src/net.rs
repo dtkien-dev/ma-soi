@@ -23,7 +23,7 @@ use iroh::{Endpoint, EndpointId, RelayMode, endpoint::presets};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    avatar::{Aura, Avatar, Blood, Corpse, Form, Pose},
+    avatar::{Aura, Avatar, Blood, Corpse, Form, Pose, Shade},
     round::{Role, Round, SLOTS},
     sound::Sound,
     tunnel::Tunnel,
@@ -132,6 +132,7 @@ pub fn plugin(app: &mut App) {
         .replicate::<Aura>()
         .replicate::<Corpse>()
         .replicate::<Blood>()
+        .replicate::<Shade>()
         .replicate::<Round>()
         .add_client_message::<Input>(Channel::Unreliable)
         .add_client_message::<Order>(Channel::Ordered)

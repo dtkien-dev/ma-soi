@@ -26,7 +26,7 @@ use bevy::{
 use bevy_replicon::{prelude::*, test_app::ServerTestAppExt};
 
 use crate::{
-    avatar::{Avatar, Blood, Corpse, Form, Pose},
+    avatar::{Avatar, Blood, Corpse, Form, Pose, Shade},
     blood::Stain,
     bots::Bot,
     chat::{Chat, Crowd, Say},
@@ -3271,6 +3271,22 @@ fn guest_joins_plays_and_never_learns_secret_roles() {
     );
 }
 
+/// Hình và chỗ mà máy này biết: của từng ghế, rồi của những cái bóng không tên. Trên máy khách, đây là
+/// đúng những gì nó nhận được từ server.
+fn known(game: &mut Game) -> (Vec<(u8, Form, Vec3)>, Vec<(Form, Vec3)>) {
+    let world = game.app.world_mut();
+    let mut avatars = world.query::<(&Avatar, &Form, &Pose)>();
+    let mut named: Vec<_> = avatars
+        .iter(world)
+        .map(|(avatar, form, pose)| (avatar.0, *form, pose.at))
+        .filter(|look| look.2.y > -10.0)
+        .collect();
+    named.sort_by_key(|look| look.0);
+    let mut shades = world.query_filtered::<(&Form, &Pose), With<Shade>>();
+    let shades = shades.iter(world).map(|(form, pose)| (*form, pose.at));
+    (named, shades.filter(|look| look.1.y > -10.0).collect())
+}
+
 /// Độ đen của màn hình, rồi hình và chỗ của từng ghế như máy này đang vẽ.
 fn view(game: &mut Game) -> (f32, Vec<(u8, Form, Vec3)>) {
     let world = game.app.world_mut();
@@ -3292,16 +3308,14 @@ fn guests_never_see_anyone_change_even_on_a_slow_network() {
     }
 }
 
-/// `wolves`: số sói phải thấy sau khi hết màn đen.
+/// `wolves`: số sói đang hiện hình sau khi hết màn đen.
 fn watch_a_slow_blackout(start: f32, wolves: usize) {
-    let mut network = Network::new();
-    network.host.world().write_message(Order::Ready);
-    network.run(0.5);
-    network.host.freeze_bots();
+    let mut network = two_villagers();
+    let me = network.you().slot.unwrap();
     network.host.set_clock(start - 0.5);
     network.run(0.3);
     let (shade, before) = view(&mut network.client);
-    assert_eq!((shade, before.len()), (0.0, SLOTS as usize));
+    assert_eq!(shade, 0.0);
     let mut darkest: f32 = 0.0;
     // Mạng nghẽn: cứ 0,3 giây mới có một đợt tin.
     for _ in 0..14 {
@@ -3312,33 +3326,212 @@ fn watch_a_slow_blackout(start: f32, wolves: usize) {
             client.app.update();
             let (shade, now) = view(client);
             darkest = darkest.max(shade);
-            let changed = now
-                .iter()
-                .zip(&before)
-                .any(|(now, then)| now.1 != then.1 || now.2.distance(then.2) > 0.1);
+            // Mất dấu ai cũng là một thay đổi.
+            let changed = before.iter().any(|then| {
+                let now = now.iter().find(|now| now.0 == then.0);
+                now.is_none_or(|now| now.1 != then.1 || now.2.distance(then.2) > 0.1)
+            });
             assert!(
                 shade == 1.0 || !changed || darkest == 1.0,
                 "thấy đổi hình hoặc đổi chỗ khi màn mới đen {shade}"
             );
             if darkest == 1.0 && shade == 0.0 {
                 let (_, truth) = view(host);
-                for (mine, real) in now.iter().zip(&truth) {
-                    assert_eq!((mine.0, mine.1), (real.0, real.1));
+                let (_, shades) = known(client);
+                for mine in &now {
+                    let real = truth.iter().find(|real| real.0 == mine.0).unwrap();
+                    assert_eq!((mine.1, real.1), (Form::Human, Form::Human));
                     assert!(mine.2.distance(real.2) < 0.05, "còn trượt ở ghế {}", mine.0);
                 }
-                let seen = now.iter().filter(|look| look.1 == Form::Wolf);
-                assert_eq!(seen.count(), wolves);
+                for (form, at) in shades {
+                    let real = |real: &&(u8, Form, Vec3)| real.2.distance(at) < 0.05;
+                    assert_eq!(truth.iter().find(real).map(|real| real.1), Some(form));
+                }
+                assert!(now.iter().any(|look| look.0 == me), "phải thấy chính mình");
+                let real = truth.iter().filter(|look| look.1 == Form::Wolf);
+                assert_eq!(real.count(), wolves);
             }
         }
         host.app.exchange_with_client(&mut client.app);
     }
     let (shade, after) = view(&mut network.client);
     assert_eq!((darkest, shade), (1.0, 0.0));
-    let pairs = after.iter().zip(&before);
-    let moved = pairs.filter(|(now, then)| now.2.distance(then.2) > 0.1);
-    // Chỗ mới là ngẫu nhiên nên lâu lâu có một người rơi lại đúng chỗ cũ.
-    assert!(moved.count() >= SLOTS as usize - 1);
+    if wolves == 0 {
+        assert_eq!(after.len(), SLOTS as usize, "sáng ra ai cũng hiện lại");
+    }
     assert_eq!(network.client.sees("Sói bắt đầu săn sau"), wolves > 0);
+}
+
+/// Khách đứng ở (-13, 5) ban đêm, ai cũng đứng yên: [dân ở gần, dân ở xa, dân trong nhà đóng cửa,
+/// sói ở gần, sói sau lưng nhà].
+fn night_scene() -> (Network, [Entity; 5]) {
+    let mut network = two_villagers();
+    let guest = network.guest();
+    let people = network.host.alive(innocent);
+    let mut people = people.into_iter().filter(|&body| body != guest);
+    let wolves = network.host.alive(wolf);
+    let near = people.next().unwrap();
+    let far = people.next().unwrap();
+    let inside = people.next().unwrap();
+    network.host.set_clock(NIGHT + 1.0);
+    for (body, at) in [
+        (guest, Vec2::new(-13.0, 5.0)),
+        (near, Vec2::new(-6.0, 5.0)),
+        (far, Vec2::new(15.0, 5.0)),
+        (inside, from_house(0, Vec2::new(0.0, 1.0))),
+        (wolves[0], Vec2::new(-8.0, -1.0)),
+        (wolves[1], from_house(4, Vec2::new(0.0, 6.0))),
+    ] {
+        network.host.place(body, at);
+    }
+    // Những người còn lại cũng vào nhà.
+    for (i, body) in people.enumerate() {
+        let at = from_house(2 + i, Vec2::new(0.0, 1.0));
+        network.host.place(body, at);
+    }
+    network.run(1.0);
+    (network, [near, far, inside, wolves[0], wolves[1]])
+}
+
+#[test]
+fn a_guest_sees_a_wolf_but_is_never_told_who_it_is() {
+    let (mut network, [near, far, inside, close_wolf, hidden_wolf]) = night_scene();
+    let mut slot = |body| network.host.get::<Avatar>(body).0;
+    let slots = [near, far, inside, close_wolf, hidden_wolf].map(&mut slot);
+    let at = |network: &mut Network, body| network.host.get::<Pose>(body).at;
+    let [near_at, far_at, inside_at, wolf_at, hidden_at] =
+        [near, far, inside, close_wolf, hidden_wolf].map(|body| at(&mut network, body));
+
+    let (named, shades) = known(&mut network.client);
+    assert!(named.iter().all(|look| look.1 == Form::Human));
+    let place = |slot| named.iter().find(|look| look.0 == slot).map(|look| look.2);
+    assert!(place(slots[0]).is_some_and(|seen| seen.distance(near_at) < 0.2));
+    for hidden in &slots[1..] {
+        assert_eq!(place(*hidden), None, "ghế {hidden} không được lộ chỗ đứng");
+    }
+    let shade = |at: Vec3| shades.iter().find(|look| look.1.distance(at) < 0.3);
+    assert_eq!(shade(wolf_at).map(|look| look.0), Some(Form::Wolf));
+    assert_eq!(shade(far_at).map(|look| look.0), Some(Form::Human));
+    assert!(
+        shade(near_at).is_none(),
+        "một người không được hiện hai lần"
+    );
+    assert!(shade(inside_at).is_none() && shade(hidden_at).is_none());
+
+    // Thành phần của những ghế bị giấu phải giống hệt nhau, dù là sói hay dân.
+    let world = network.client.world();
+    let mut avatars = world.query::<(&Avatar, Has<Pose>, Has<Form>, Has<crate::avatar::Aura>)>();
+    for (avatar, pose, form, aura) in avatars.iter(world) {
+        if slots[1..].contains(&avatar.0) {
+            assert_eq!([pose, form, aura], [false; 3], "ghế {}", avatar.0);
+        }
+    }
+
+    // Sói tới sát bên vẫn không có tên.
+    network.host.place(close_wolf, Vec2::new(-12.0, 4.0));
+    network.run(0.3);
+    let (named, shades) = known(&mut network.client);
+    assert!(named.iter().all(|look| look.0 != slots[3]));
+    assert!(shades.iter().any(|look| look.0 == Form::Wolf));
+}
+
+#[test]
+fn the_pack_and_the_dead_still_see_every_wolf_by_name() {
+    let (mut network, [_, _, inside, wolves @ ..]) = night_scene();
+    let guest = network.guest();
+    let slots = wolves.map(|wolf| network.host.get::<Avatar>(wolf).0);
+    let names = |network: &mut Network| {
+        let (named, shades) = known(&mut network.client);
+        let named: Vec<_> = named.iter().map(|look| (look.0, look.1)).collect();
+        (named, shades.iter().any(|look| look.0 == Form::Wolf))
+    };
+    network.host.world().entity_mut(guest).insert(Role::Wolf);
+    network.run(0.8);
+    let (named, nameless) = names(&mut network);
+    assert!(
+        slots
+            .iter()
+            .all(|slot| named.contains(&(*slot, Form::Wolf)))
+            && !nameless
+    );
+    let inside = network.host.get::<Avatar>(inside).0;
+    assert!(
+        named.iter().all(|look| look.0 != inside),
+        "sói nhìn xuyên nhà"
+    );
+
+    network.host.die(guest);
+    network.run(0.3);
+    let (named, nameless) = names(&mut network);
+    assert_eq!((named.len(), nameless), (SLOTS as usize - 1, false));
+}
+
+/// Nếu bóng hiện ra trước khi chủ nó bị đổi chỗ, hoặc tên hiện lại trước khi con sói rời chỗ, thì so vị
+/// trí là ra ngay ai là sói.
+#[test]
+fn names_and_shades_never_share_a_place_during_the_blackout() {
+    let mut network = two_villagers();
+    let me = network.you().slot.unwrap();
+    for start in [BLACKOUT, DAWN] {
+        network.host.set_clock(start - 0.3);
+        // Vị trí từng ghế và từng bóng mà khách nhận được trước màn đen.
+        let mut then = known(&mut network.client);
+        for _ in 0..180 {
+            network.run(1.0 / 60.0);
+            let now = known(&mut network.client);
+            assert!(now.0.iter().all(|look| look.1 == Form::Human));
+            let same = |a: Vec3, b: Vec3| a.distance(b) < 0.01;
+            let caught = now
+                .1
+                .iter()
+                .filter(|look| look.0 == Form::Wolf)
+                .any(|wolf| then.0.iter().any(|old| old.0 != me && same(old.2, wolf.1)));
+            let returned = then
+                .1
+                .iter()
+                .filter(|look| look.0 == Form::Wolf)
+                .any(|wolf| now.0.iter().any(|new| new.0 != me && same(new.2, wolf.1)));
+            assert!(!caught && !returned, "lộ sói quanh giây {start}");
+            then = now;
+        }
+    }
+}
+
+#[test]
+fn a_guest_is_told_of_blood_only_after_coming_close() {
+    let mut network = two_villagers();
+    let guest = network.guest();
+    network.host.place(guest, Vec2::new(-15.0, 5.0));
+    let wolf = network.host.alive(wolf)[0];
+    network.host.place(wolf, Vec2::new(15.0, 5.0));
+    network.run(0.2);
+    network
+        .host
+        .world()
+        .get_mut::<Status>(wolf)
+        .unwrap()
+        .stained = true;
+    network.host.set_clock(9.9);
+    network.run(3.0);
+    assert_eq!(network.host.blood().len(), 1);
+    assert!(
+        network.client.blood().is_empty(),
+        "giọt máu chỉ điểm sói từ xa"
+    );
+
+    network.host.place(guest, Vec2::new(5.0, 5.0));
+    network.run(0.3);
+    assert_eq!(network.client.blood().len(), 1);
+    let world = network.client.world();
+    let age = world.query::<&Stain>().single(world).unwrap().age;
+    assert!(
+        (2.0..5.0).contains(&age),
+        "máu cũ không được trông như vừa rơi: {age}"
+    );
+    // Đã thấy rồi thì không mất đi.
+    network.host.place(guest, Vec2::new(-15.0, 5.0));
+    network.run(1.0);
+    assert_eq!(network.client.blood().len(), 1);
 }
 
 #[test]
@@ -3734,6 +3927,15 @@ fn models_follow_the_seat_and_never_tell_who_is_a_wolf() {
     network.host.world().write_message(Order::Ready);
     network.run(0.5);
     network.host.freeze_bots();
+    let guest = network.guest();
+    for body in network.host.alive(|_| true) {
+        let role = network.host.get::<Role>(body);
+        if body == guest && role == Role::Wolf {
+            let other = network.host.alive(innocent)[0];
+            network.host.world().entity_mut(other).insert(Role::Wolf);
+            network.host.world().entity_mut(body).insert(Role::Villager);
+        }
+    }
     let by_day = looks(&mut network.client);
     assert_eq!(by_day.len(), SLOTS as usize);
     for (slot, form, file, parts) in &by_day {
@@ -3757,7 +3959,8 @@ fn models_follow_the_seat_and_never_tell_who_is_a_wolf() {
     let wolves = |looks: &[(u8, Form, String, usize)]| {
         looks.iter().filter(|look| look.1 == Form::Wolf).count()
     };
-    assert_eq!(wolves(&looks(&mut network.client)), 2);
+    assert_eq!(wolves(&looks(&mut network.host)), 2);
+    assert_eq!(wolves(&looks(&mut network.client)), 0, "khách là dân");
 
     // Sáng ra sói không để lại dấu vết nào trong hình người.
     network.host.set_clock(DAWN + 1.0);
@@ -3776,10 +3979,17 @@ fn corpses_fall_once_and_already_lie_down_for_latecomers() {
     let victim = victim.into_iter().find(|&victim| victim != guest).unwrap();
     network.host.world().trigger(Die { victim });
     network.run(0.5);
+    // Ai cũng đứng quanh giọt máu thì ai cũng được biết có nó.
+    let at = Vec3::new(6.0, 0.02, 6.0);
+    for body in network.host.alive(|_| true) {
+        network.host.place(body, Vec2::new(8.0, 8.0));
+    }
+    network.run(0.1);
+    let now = network.host.app.world().resource::<Clock>().0;
     network
         .host
         .world()
-        .spawn((Replicated, Blood, Pose::default()));
+        .spawn((Replicated, Blood(now), Pose { at, yaw: 0.0 }));
     network.run(0.1);
     let ages_of = |game: &mut Game| {
         let world = game.app.world_mut();

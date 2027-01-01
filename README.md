@@ -81,6 +81,12 @@ Khi chơi cùng bạn bè, bấm C để gõ, Enter để gửi, Esc để thôi
 | Đêm | Chỉ bầy sói nói với nhau |
 | Đã chết | Chỉ nói với người chết, vẫn đọc được chuyện của làng nhưng không đọc được của bầy sói |
 
+### Chủ phòng biết hết
+
+Máy khách chỉ nhận những gì người chơi ở đó được biết: ban đêm, người khuất sau tường không được gửi tới, còn sói và
+người đứng xa hơn 25 m chỉ là cái bóng không tên. Nhưng máy chủ phòng chạy cả ván nên giữ mọi bí mật, kể cả vai của
+từng người. Hãy để người bạn tin làm chủ phòng.
+
 ## Một ngày trong làng
 
 | Pha | Thời lượng | Diễn ra |
@@ -167,7 +173,7 @@ cho Linux và Windows (trong Git Bash). Mỗi lần push lên `master`, `.github
 ## Mã nguồn
 
 Server (chủ phòng) giữ toàn quyền, client chỉ gửi phím bấm. `net.rs` là giao thức, `tunnel.rs` là đường hầm mã phòng, `chat.rs` là trò chuyện,
-`round.rs` là luật
+`sight.rs` giấu sói khỏi máy khách, `round.rs` là luật
 ván chơi, `combat.rs` là đòn đánh và tuyệt chiêu, `bots.rs` là bot, `village.rs` là bản đồ và cửa,
 `houses.rs` là hình nhà cửa và đồ vật, `nature.rs` là hình cây cỏ, `clock.rs` là giờ giấc và bầu trời,
 `settings.rs` là cài đặt, `guide.rs` là hướng dẫn chơi, `avatar.rs` là nhân vật và hoạt ảnh,
