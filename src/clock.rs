@@ -106,8 +106,11 @@ impl Clock {
     }
 
     fn now(&self) -> Now {
-        let day = (self.0 / CYCLE) as u32 + 1;
-        let mut t = self.0 % CYCLE;
+        // Chủ phòng có thể gửi NaN hoặc số khổng lồ, không được làm sập máy khách.
+        let sane = (0.0..1e6).contains(&self.0);
+        let time = if sane { self.0 } else { 0.0 };
+        let day = (time / CYCLE) as u32 + 1;
+        let mut t = time % CYCLE;
         for (phase, length, from, to) in PHASES {
             if t < length {
                 return Now {

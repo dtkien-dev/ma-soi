@@ -789,6 +789,11 @@ fn pass_time(
         }
         status.rally = (status.rally - delta).max(0.0);
         status.slow = (status.slow - delta).max(0.0);
+        // Quầng sáng kéo qua màn đen thì nối được tên ban ngày với cái bóng ban đêm.
+        if clock.blackout() {
+            status.rally = 0.0;
+            aura.set_if_neq(Aura::None);
+        }
         let glowing = status.rally > 0.0 || (*aura == Aura::Vision && *attack != Attack::Ready);
         if !glowing {
             aura.set_if_neq(Aura::None);

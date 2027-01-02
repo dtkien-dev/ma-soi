@@ -52,9 +52,12 @@ Chưa có bản cho trình duyệt và điện thoại.
 - **Cùng bạn bè, ở đâu cũng được:** một người chọn "Mở phòng", đợi vài giây cho hiện mã phòng rồi bấm K để sao
   chép và gửi cho bạn bè. Người khác sao chép mã đó, bấm "Vào phòng" ở menu (hoặc Ctrl+V, trên Mac là
   Cmd+V, rồi Enter). Không phải chỉnh router, không cần tài khoản. Mỗi lần mở phòng là một mã mới.
-- **Cùng mạng LAN:** có thể gõ địa chỉ IP hiện dưới mã phòng thay cho mã. Cách này không cần Internet.
+- **Cùng mạng LAN:** có thể gõ địa chỉ IP hiện dưới mã phòng thay cho mã. Cách này không cần Internet,
+  nhưng không mã hóa. Đang mở phòng thì ai cùng mạng cũng vào được, không cần mã, nên đừng mở ở Wi-Fi công cộng.
 
-Mọi người phải cùng phiên bản game, tối đa 8 người một phòng.
+Mọi người phải cùng phiên bản game, tối đa 8 người một phòng. Ván đang chạy mà có người rời phòng thì người vào kế tiếp
+nhận đúng ghế đó, còn sống hay đã chết; nếu không có ghế như vậy thì thay một bot còn sống. Hết bot thì chỉ xem,
+ban đêm chỉ thấy bóng không tên.
 
 Lần đầu chơi thì mở "Hướng dẫn chơi" ở menu. Trong ván, thẻ giấy bên phải nhắc vai của bạn nên làm gì ở từng
 pha; bấm H để tắt hoặc bật.
@@ -80,6 +83,8 @@ Khi chơi cùng bạn bè, bấm C để gõ, Enter để gửi, Esc để thôi
 | Ngày, hoàng hôn, bình minh | Người sống nói, cả phòng đọc được |
 | Đêm | Chỉ bầy sói nói với nhau |
 | Đã chết | Chỉ nói với người chết, vẫn đọc được chuyện của làng nhưng không đọc được của bầy sói |
+
+Đang gõ cho bầy sói hoặc người chết mà trời sáng hay được cứu sống thì tin đó không gửi đi. Mỗi tin thật bắt đầu bằng dấu •.
 
 ### Chủ phòng biết hết
 

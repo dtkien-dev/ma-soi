@@ -15,8 +15,8 @@ use bevy::prelude::*;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl,
     endpoint::{
-        Builder, ConnectError, ConnectingError, Connection, ConnectionError, SendDatagramError,
-        TransportErrorCode,
+        Builder, ConnectError, ConnectingError, Connection, ConnectionError, QuicTransportConfig,
+        SendDatagramError, TransportErrorCode,
     },
 };
 use tokio::{
@@ -92,6 +92,7 @@ impl Tunnel {
             .name("tunnel".into())
             .spawn(move || {
                 runtime.block_on(async {
+                    builder = builder.transport_config(limits());
                     if let Some(relay) = nearest(&relays).await {
                         builder = builder.relay_mode(RelayMode::Custom(relay.into()));
                     }
@@ -141,6 +142,14 @@ fn lock(state: &Shared) -> std::sync::MutexGuard<'_, State> {
 
 fn fail(state: &Shared, why: &'static str) {
     lock(state).failure = Some(why);
+}
+
+/// Mặc định bên kia mở được 100 luồng hai chiều mà game không bao giờ đọc, mỗi luồng giữ hơn 1 MB bộ nhớ.
+fn limits() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .max_concurrent_bidi_streams(0_u32.into())
+        .stream_receive_window((PACKET as u32).into())
+        .build()
 }
 
 /// Khác phiên bản thì bị từ chối ngay lúc bắt tay.
@@ -387,6 +396,19 @@ mod tests {
         bounce(&game, 300);
         drop(host);
         assert_eq!(wait(|| first.failure()), "Mất kết nối với chủ phòng.");
+    }
+
+    /// Gói của game chỉ đi bằng datagram và luồng một chiều; luồng hai chiều chỉ để làm đầy bộ nhớ.
+    #[tokio::test]
+    async fn a_guest_cannot_pile_up_streams_nobody_reads() {
+        let (key, at) = (SecretKey::generate(), port());
+        let room = EndpointAddr::new(key.public()).with_ip_addr((Ipv4Addr::LOCALHOST, at).into());
+        let _host = Tunnel::host(offline(at).secret_key(key), RelayMap::empty(), echo()).unwrap();
+        let guest = offline(0).bind().await.unwrap();
+        let connection = guest.connect(room, &protocol()).await.unwrap();
+        let second = Duration::from_secs(1);
+        assert!(timeout(second, connection.open_uni()).await.is_ok());
+        assert!(timeout(second, connection.open_bi()).await.is_err());
     }
 
     #[tokio::test]

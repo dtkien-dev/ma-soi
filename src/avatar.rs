@@ -32,7 +32,7 @@ use crate::{
 pub const WALK_SPEED: f32 = 5.0;
 const POUNCE_DISTANCE: f32 = 4.5;
 const POUNCE_SPEED: f32 = 16.0;
-const NOWHERE: Vec3 = Vec3::new(0.0, -1000.0, 0.0);
+pub const NOWHERE: Vec3 = Vec3::new(0.0, -1000.0, 0.0);
 /// Ghế của `Shade`.
 const NOBODY: u8 = SLOTS;
 
@@ -216,8 +216,8 @@ pub enum Controls {
     Pounce(TnuaBuiltinDash),
 }
 
-/// Áo của `Shade`.
-const SHADOW: Color = Color::srgb(0.3, 0.3, 0.32);
+/// Áo của `Shade`. Ngả nâu để bù ánh đêm xanh: xám đều thì đêm xuống trông như áo của Lam.
+const SHADOW: Color = Color::srgb(0.34, 0.28, 0.2);
 
 const COLORS: [(&str, Color); SLOTS as usize] = [
     ("Đỏ", Color::srgb(0.75, 0.15, 0.13)),
@@ -230,8 +230,9 @@ const COLORS: [(&str, Color); SLOTS as usize] = [
     ("Trắng", Color::srgb(0.93, 0.93, 0.93)),
 ];
 
+/// Số ghế có thể do chủ phòng gửi bậy, không được làm sập máy khách.
 pub fn name(slot: u8) -> &'static str {
-    COLORS[slot as usize].0
+    COLORS.get(slot as usize).map_or("?", |look| look.0)
 }
 
 pub fn color(slot: u8) -> Color {
@@ -405,7 +406,9 @@ fn publish(mut avatars: Query<(&Transform, &mut Pose), With<Avatar>>) {
 // khi chơi qua Internet trễ trên khoảng 100 ms thì cần prediction (ví dụ `lightyear`).
 fn glide(time: Res<Time>, mut avatars: Query<(&Pose, &mut Transform), With<Gait>>) {
     let blend = 1.0 - (-18.0 * time.delta_secs()).exp();
-    for (pose, mut body) in &mut avatars {
+    // Chỗ đứng NaN làm sập phép dò tường của camera.
+    let finite = |pose: &Pose| pose.at.is_finite() && pose.yaw.is_finite();
+    for (pose, mut body) in avatars.iter_mut().filter(|(pose, _)| finite(pose)) {
         let facing = Quat::from_rotation_y(pose.yaw);
         if body.translation.distance(pose.at) > 3.0 {
             body.translation = pose.at;
@@ -832,6 +835,10 @@ mod tests {
             assert!((0..SLOTS).all(|slot| dye(slot, part) != Some(shade)));
         }
         assert_eq!(dye(NOBODY, "Shirt"), Some(SHADOW));
+        // Dưới ánh đêm của `clock.rs` áo phải ra gần xám, không ngả hẳn sang xanh.
+        let night = Color::srgb(0.5, 0.6, 1.0).to_linear();
+        let shirt = SHADOW.to_linear();
+        assert!(shirt.blue * night.blue < 2.0 * shirt.red * night.red);
     }
 
     #[test]
