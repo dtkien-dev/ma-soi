@@ -9,7 +9,7 @@ use bevy::{
 };
 
 use crate::{
-    avatar::{Avatar, Layer},
+    avatar::{Avatar, Layer, NOWHERE, Pose},
     houses::Hinge,
     net::{Input, Mode, Order, Server, You},
     round::SLOTS,
@@ -222,47 +222,59 @@ fn watch(
 fn follow(
     time: Res<Time>,
     mut shown: Local<f32>,
+    // Chỗ cuối cùng còn thấy người đang theo. Người đó bị giấu hoặc đã ngã thì camera ở lại đó.
+    mut last: Local<Option<Vec3>>,
     physics: SpatialQuery,
     watching: Res<Watching>,
     doors: Query<(Entity, &Door)>,
     hinges: Query<&Hinge>,
-    mut avatars: Query<(&Avatar, &Transform, &mut Visibility)>,
+    // Người đang bị giấu thì không có `Pose`, hoặc còn `Pose` mặc định nếu máy này chưa từng thấy họ.
+    mut avatars: Query<(&Avatar, &Pose, &Transform, &mut Visibility)>,
     mut camera: Single<(&OrbitCamera, &mut Transform), Without<Avatar>>,
 ) {
     let (orbit, transform) = &mut *camera;
-    for (avatar, body, mut visibility) in &mut avatars {
-        if avatar.0 != watching.0 {
+    let mut target = None;
+    for (avatar, pose, body, mut visibility) in &mut avatars {
+        if avatar.0 == watching.0 {
+            if pose.at == NOWHERE {
+                continue;
+            }
+            *last = Some(body.translation);
+            target = Some(visibility);
+        } else {
             visibility.set_if_neq(Visibility::Inherited);
-            continue;
         }
-        let rotation = Quat::from_euler(EulerRot::YXZ, orbit.yaw, orbit.pitch, 0.0);
-        let head = body.translation + HEAD;
-        let back = Dir3::new_unchecked((rotation * Vec3::Z).normalize());
-        let ajar = doors
-            .iter()
-            .filter(|(_, door)| hinges.iter().any(|hinge| hinge.ajar(door.house)))
-            .map(|(entity, _)| entity);
-        // Kéo camera lại gần khi có tường chắn phía sau.
-        let distance = physics
-            .cast_shape(
-                &Collider::sphere(CAMERA_RADIUS),
-                head,
-                Quat::IDENTITY,
-                back,
-                &ShapeCastConfig::from_max_distance(CAMERA_DISTANCE),
-                &SpatialQueryFilter::from_mask([Layer::World, Layer::Door])
-                    .with_excluded_entities(ajar),
-            )
-            .map_or(CAMERA_DISTANCE, |hit| hit.distance);
-        // Hết bị chắn thì lùi ra từ từ, nếu không mỗi lần đi ngang gốc cây hình lại nhảy mấy mét.
-        *shown += (distance - *shown) * (1.0 - (-CAMERA_EASE * time.delta_secs()).exp());
-        *shown = shown.min(distance);
-        let distance = *shown;
+    }
+    let Some(at) = *last else { return };
+    let rotation = Quat::from_euler(EulerRot::YXZ, orbit.yaw, orbit.pitch, 0.0);
+    let head = at + HEAD;
+    let back = Dir3::new_unchecked((rotation * Vec3::Z).normalize());
+    let ajar = doors
+        .iter()
+        .filter(|(_, door)| hinges.iter().any(|hinge| hinge.ajar(door.house)))
+        .map(|(entity, _)| entity);
+    // Kéo camera lại gần khi có tường chắn phía sau.
+    let distance = physics
+        .cast_shape(
+            &Collider::sphere(CAMERA_RADIUS),
+            head,
+            Quat::IDENTITY,
+            back,
+            &ShapeCastConfig::from_max_distance(CAMERA_DISTANCE),
+            &SpatialQueryFilter::from_mask([Layer::World, Layer::Door])
+                .with_excluded_entities(ajar),
+        )
+        .map_or(CAMERA_DISTANCE, |hit| hit.distance);
+    // Hết bị chắn thì lùi ra từ từ, nếu không mỗi lần đi ngang gốc cây hình lại nhảy mấy mét.
+    *shown += (distance - *shown) * (1.0 - (-CAMERA_EASE * time.delta_secs()).exp());
+    *shown = shown.min(distance);
+    let distance = *shown;
+    if let Some(mut visibility) = target {
         visibility.set_if_neq(if distance < HIDE_PLAYER_DISTANCE {
             Visibility::Hidden
         } else {
             Visibility::Inherited
         });
-        **transform = Transform::from_translation(head + back * distance).with_rotation(rotation);
     }
+    **transform = Transform::from_translation(head + back * distance).with_rotation(rotation);
 }

@@ -147,6 +147,8 @@ pub struct Table {
     /// Kết quả soi của Tiên tri. Mỗi ván chỉ có một Tiên tri nên không cần ghi của ai; giữ ở đây thay
     /// vì trên nhân vật để chết rồi được cứu vẫn còn nhớ.
     pub seen: [Option<bool>; SLOTS as usize],
+    /// Ghế của những người đã rời phòng trong ván này, người rời sau cùng ở cuối.
+    vacated: Vec<u8>,
 }
 
 impl Table {
@@ -223,7 +225,7 @@ pub fn random() -> f32 {
     (RandomState::new().build_hasher().finish() >> 40) as f32 / (1 << 24) as f32
 }
 
-fn shuffle<T>(items: &mut [T]) {
+pub fn shuffle<T>(items: &mut [T]) {
     for i in (1..items.len()).rev() {
         items.swap(i, (random() * (i + 1) as f32) as usize);
     }
@@ -423,6 +425,7 @@ fn run_stage(
         table.suspect = None;
         table.seen = default();
         table.votes = default();
+        table.vacated.clear();
         for slot in 0..SLOTS {
             let human = slots
                 .iter()
@@ -906,12 +909,15 @@ fn revive(
     )));
 }
 
-/// Người mới vào thay chỗ một bot còn sống; hết chỗ thì xem tới ván sau.
+/// Người mới vào nhận lại ghế vừa bị bỏ, dù ghế đó đã chết: nếu không thì cứ ra rồi vào lại là biết thêm vai
+/// của một bot, còn người chết thì sống lại. Không có ghế nào như vậy thì thay một bot còn sống, hết bot
+/// thì xem tới ván sau.
 fn sit_down(
     joined: On<Add<AuthorizedClient>>,
     mode: Res<Mode>,
     mut table: ResMut<Table>,
     bots: Query<(Entity, &Avatar), With<Bot>>,
+    corpses: Query<(Entity, &Corpse), Without<Human>>,
     mut news: MessageWriter<ToClients<News>>,
     mut commands: Commands,
 ) {
@@ -921,7 +927,13 @@ fn sit_down(
     let client = ClientId::Client(joined.entity);
     table.seats.push(client);
     news.write(tell_all("Một người chơi vừa vào phòng.".into()));
-    if let Some((bot, avatar)) = bots.iter().next() {
+    let vacated = table.vacated.pop();
+    if let Some((corpse, _)) = corpses.iter().find(|(_, body)| Some(body.0) == vacated) {
+        commands.entity(corpse).insert(Human(client));
+        return;
+    }
+    let old = bots.iter().find(|(_, avatar)| Some(avatar.0) == vacated);
+    if let Some((bot, avatar)) = old.or_else(|| bots.iter().next()) {
         // Để người mới tự bầu, thay vì mang lá phiếu của bot.
         table.votes[avatar.0 as usize] = None;
         commands
@@ -935,7 +947,7 @@ fn sit_down(
 fn stand_up(
     left: On<Remove<ConnectedClient>>,
     mut table: ResMut<Table>,
-    humans: Query<(Entity, &Human, Option<&Avatar>)>,
+    humans: Query<(Entity, &Human, AnyOf<(&Avatar, &Corpse)>)>,
     mut news: MessageWriter<ToClients<News>>,
     mut commands: Commands,
 ) {
@@ -948,8 +960,10 @@ fn stand_up(
     table.told.remove(&client);
     table.spoke.remove(&client);
     news.write(tell_all("Một người chơi đã rời phòng.".into()));
-    for (entity, human, avatar) in &humans {
+    for (entity, human, (avatar, corpse)) in &humans {
         if human.0 == client {
+            let slot = avatar.map(|body| body.0).or(corpse.map(|body| body.0));
+            table.vacated.extend(slot);
             let mut entity = commands.entity(entity);
             entity.remove_with_requires::<Human>();
             if let Some(avatar) = avatar {

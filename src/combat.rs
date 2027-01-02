@@ -681,7 +681,7 @@ fn use_tools(
             let side = at.xz().normalize_or(Vec2::X) * WASH_SPOT;
             commands.spawn((
                 Replicated,
-                Blood,
+                Blood(clock.0),
                 Pose {
                     at: Vec3::new(side.x, 0.02, side.y),
                     yaw: at.x.atan2(at.z),
@@ -775,7 +775,7 @@ fn pass_time(
     let mut drip = |body: &Transform| {
         commands.spawn((
             Replicated,
-            Blood,
+            Blood(clock.0),
             Pose {
                 at: body.translation.with_y(0.02),
                 // Vệt chỉ theo hướng thân, chính là hướng sói đang chạy.
@@ -789,6 +789,11 @@ fn pass_time(
         }
         status.rally = (status.rally - delta).max(0.0);
         status.slow = (status.slow - delta).max(0.0);
+        // Quầng sáng kéo qua màn đen thì nối được tên ban ngày với cái bóng ban đêm.
+        if clock.blackout() {
+            status.rally = 0.0;
+            aura.set_if_neq(Aura::None);
+        }
         let glowing = status.rally > 0.0 || (*aura == Aura::Vision && *attack != Attack::Ready);
         if !glowing {
             aura.set_if_neq(Aura::None);
